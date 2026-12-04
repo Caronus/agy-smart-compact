@@ -421,8 +421,11 @@ async function cmdNavigate(flags, state) {
 
 async function cmdSubmit(flags, state) {
   const targetCid = resolveRef(flags.target, state);
-  const text = flags.text;
-  if (typeof text !== 'string' || !text.length) throw new Error('--text is required');
+  const rawText = flags.text;
+  if (typeof rawText !== 'string' || !rawText.length) throw new Error('--text is required');
+  const text = flags['unescape-nl'] ? rawText.replace(/\\n/g, '\n') : rawText;
+  const tailText = typeof flags['tail-text'] === 'string' ? flags['tail-text'] : null;
+  const noSubmit = Boolean(flags['no-submit']);
   const doMinimize = Boolean(flags.minimize);
   const viaNavigate = Boolean(flags['via-navigate']);
   const returnCid = flags['return-to'] ? resolveRef(flags['return-to'], state) : null;
@@ -555,9 +558,35 @@ async function cmdSubmit(flags, state) {
       })()`
     );
 
-    if (!readback.ok || !readback.contains) {
+    if (!readback.ok || (!flags['unescape-nl'] && !readback.contains)) {
       await clearTargetInputIfMatching(sess, targetCid);
       throw new Error(`Input readback mismatch: ${JSON.stringify(readback)}`);
+    }
+
+    if (noSubmit) {
+      const preSubmitState = await evaluate(
+        sess,
+        `(() => {
+          const els = Array.from(document.querySelectorAll(${JSON.stringify(INPUT_SEL)}));
+          const visible = els.filter((el) => {
+            const r = el.getBoundingClientRect();
+            const st = getComputedStyle(el);
+            return r.width > 0 && r.height > 0 && st.visibility !== 'hidden' && st.display !== 'none';
+          });
+          if (visible.length !== 1) return { len: -1, pCount: -1, brCount: -1 };
+          const el = visible[0];
+          const raw = typeof el.value === 'string' ? el.value : (el.textContent || '');
+          return {
+            len: raw.replace(/\\u200B/g, '').trim().length,
+            pCount: el.querySelectorAll('p').length,
+            brCount: el.querySelectorAll('br').length,
+          };
+        })()`
+      );
+      await clearTargetInputIfMatching(sess, targetCid);
+      if (returnCid) await navigateTo(sess, returnCid);
+      console.log(JSON.stringify({ noSubmit: true, readback, preSubmitState }, null, 2));
+      return;
     }
 
     // Safety check (a)(b)(c) AGAIN right before Enter
@@ -604,6 +633,11 @@ async function cmdSubmit(flags, state) {
 
     if (!clearedAfterFirstEnter) {
       await assertSafeTarget(sess, targetCid, state);
+      if (tailText) {
+        await sess.send('Input.insertText', { text: tailText });
+        await sleep(250);
+        await assertSafeTarget(sess, targetCid, state);
+      }
       await sess.send('Input.dispatchKeyEvent', {
         type: 'keyDown',
         key: 'Enter',

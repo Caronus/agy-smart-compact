@@ -23,15 +23,15 @@ flowchart LR
 **任务清单**
 
 - [x] **S1**：已验证免重启方案（优先读取 `DevToolsActivePort` 随机端口，见 D3 修订），完成后台/失焦 CDP 提交 `/compact` 与 transcript 骤降验收。
-- [ ] **S2**：实测 `PreInvocation` 返回 `terminationBehavior: "terminate"`（`invocationNum === 0` 与 `> 0`）与 `user_markdown` / `TERMINAL_CUSTOM_HOOK` 表现。
-- [ ] **S3**：验证 App 端 `/compact <message>` 语义、原文保留及单行化转义行为。
-- [ ] **S4**：采集压缩后 transcript 步骤形态、$h_s$、$S/N$、耗时与 `cache_write` 归属。
+- [x] **S2**：已实测 `PreInvocation` `terminate`（`inv=0` 与 `inv=1`）；发现 `metadata.user_markdown` 会导致输出被宿主丢弃，冻结改用 `errorMessage + terminate`（稳定上报 `TERMINAL_CUSTOM_HOOK`）。
+- [x] **S3**：已验证 `/compact <message>` 必须使用两步 Lexical 芯片序列，自动压缩并续跑回复且完整保留单行化 `⏎` 原文；冻结 `pre_turn` 防自循环规则。
+- [x] **S4**：已采集实机 $h_s$（`0.947–0.995`）、$O$（`~1.25k`）、$S$（`~21.5k`）、耗时（`~14s`）及 Claude `cache_write` 归属（计入 `input_tokens`，`N = in + cr` 无重复计数）。
 - [ ] **S5**：核对 Sidecar 环境变量、共享数据目录及 `agentapi send-message` 普通文本唤醒能力。
-- [ ] **S6**：验证多窗口/后台会话下的 `conversationId` 识别、路由与零焦点抢占。
-- [ ] **S7**：沙箱外只读扫描历史 `transcript.jsonl`（约 829 个会话目录，仅提取数值），学习各模型宿主阈值 $H$ 及 TTL 后继续概率 $p_c$。
-- [ ] **S8**：Windows 冷启动 Hook 100 次压测，确认 Hook 内部耗时 p95 < 50ms 并记录端到端冷启动基线。
-- [ ] **S9**：整理 `transcript.jsonl` 中后台任务与子代理活跃状态的判定规则。
-- [ ] **S10**：确认宿主自动压缩相对 `PreInvocation` 的发生时机。
+- [x] **S6**：已验证单页 `/c/<cid>` 路由、侧栏无焦点切入/切回、精确 `INPUT_SEL` 及路由失配 `SAFETY ABORT`。
+- [x] **S7**：已完成 831 目录 / 35,922 步离线扫描，学习宿主阈值 $H$ 基线与继续概率 $p_c$。
+- [x] **S8**：已完成 Windows 冷启动 100 次基准，按 D12 指标通过（Hook 内部耗时 p95 ≤ 12.34ms）。
+- [x] **S9**：已确立 `transcript.jsonl` 中后台任务与子代理活跃状态判定规则。
+- [x] **S10**：已实测证实宿主自动压缩发生在 `PreInvocation` 放行之后，`turn_end` 维持默认关闭（确认 D10）。
 - [x] **S11**：已实测 `gemini-4-neon`（唯一前缀至 900s `convHit = 0.9158–0.9486`，`TTL > 900s`）与输入竞态（顺序排队在 `CHECKPOINT` 后执行）。
 
 **交付物**

@@ -104,7 +104,7 @@
 | $h$ | 当前会话近期缓存命中率 | 实测 `cache_read_tokens / N` |
 | $d$ | 缓存读取折扣率 | 模型档案（Claude 0.90，Gemini 4 0.95 等） |
 | $r$ | 输出相对未缓存输入的单价倍率 $p_{out}/p_{in}$ | 模型档案（常见 4–5） |
-| $O$ | 压缩摘要请求的输出 token 数 | 默认 4,000（S4 校准） |
+| $O$ | 压缩摘要请求的输出 token 数 | 默认 1,500（S4 实测 `1,248–1,276`） |
 | $\hat{k}$ | 预计接下来还会发生的模型调用次数 | `task-forecast` 估算 |
 | $h_s$ | 压缩请求自身对前序上下文的缓存命中率 | 默认 0（保守），S4/S11 实测校准；注意 Gemini 隐式前缀缓存跨会话共享（新会话首轮即命中约 19k–21k 系统前缀），成本模型中的 $h$ 与 $h_s$ 应扣除共享前缀，或接受其为常驻热部分 |
 | $H$ | 宿主自动压缩阈值 | S7 从历史学习，缺省为模型窗口 $\times 0.80$ |
@@ -194,8 +194,8 @@ $$G = N h_s d - O r - S,\quad L = N(1 - h_s d) + O r,\quad E = p_c G - (1 - p_c)
 
 | 触发器 | 角色 | Hook 挂载点 | 触发条件 | 动作与续跑消息 |
 | :--- | :--- | :--- | :--- | :--- |
-| **`pre_turn`** | **默认主力** | `PreInvocation` (`invocationNum == 0`) | $N \ge 0.50H$ 且成本收益 $B > 0$；**或** $N + \hat{k} \times g_{avg} \ge 0.85H$（$g_{avg}$ 为近期每次调用平均上下文增量） | 写入队列 → 注入 `user_markdown` 提示 → `terminationBehavior: "terminate"` → CDP 派发 `/compact <原文续跑>` |
-| **`mid_task`** | **安全网** | `PreInvocation` (`invocationNum > 0`) | $N \ge 0.85H$，**且** `transcript.jsonl` 显示当前无运行中的后台命令或子代理（S9 规则；无法确定时不触发） | 写入队列 → 注入 `user_markdown` 提示 → `terminationBehavior: "terminate"` → CDP 派发 `/compact <中断续跑>` |
+| **`pre_turn`** | **默认主力** | `PreInvocation` (`invocationNum == 0`) | 非 `/compact` 且非 `DISPATCHING` 态（S3 防自循环）；$N \ge 0.50H$ 且成本收益 $B > 0$；**或** $N + \hat{k} \times g_{avg} \ge 0.85H$（$g_{avg}$ 为近期每次调用平均上下文增量） | 写入队列 → 注入 `errorMessage` 提示（S2 禁用 `metadata.user_markdown`）→ `terminationBehavior: "terminate"` → CDP 两步芯片序列派发 `/compact <原文续跑>` |
+| **`mid_task`** | **安全网** | `PreInvocation` (`invocationNum > 0`) | $N \ge 0.85H$，**且** `transcript.jsonl` 显示当前无运行中的后台命令或子代理（S9 规则；无法确定时不触发） | 写入队列 → 注入 `errorMessage` 提示（S2 禁用 `metadata.user_markdown`）→ `terminationBehavior: "terminate"` → CDP 两步芯片序列派发 `/compact <中断续跑>` |
 | **`idle_edge`** | **可选（默认关闭，`triggers.idleEdge=false`）** | `Stop` 布防 + Sidecar 计时器 | **仅当用户显式开启时生效**。**布防**：`Stop` (`NO_TOOL_CALL` 且 `fullyIdle == true`) 且 $N \ge 0.50H$（`TERMINAL_CUSTOM_HOOK` 不布防），写入 `fireAt = lastStepAt + TTL - marginSec`（默认提前 45s，`TTL - marginSec < 60s` 时不布防；同一 `cid` 新布防替换旧布防；TTL 按模型族学习，见 §4.1）。**到点复核**：无新步骤、CDP 确认输入框为空/会话匹配/UI 空闲、$N \ge 0.50H$、$h_s \ge 0.7$、冷却满足且布防后未压缩、期望收益 $E > 0$ | Sidecar 派发纯 `/compact`（不追加续跑消息） |
 | **`turn_end`** | **应急（默认关闭，`triggers.turnEnd=false`）** | `Stop` (`terminationReason == "NO_TOOL_CALL"` 且 `fullyIdle == true`) | 仅当 S10 证实宿主会在 `PreInvocation` 之前自动压缩时启用；`Stop` 且 `NO_TOOL_CALL` 且 `fullyIdle`，$N \ge 0.95H$，CDP 确认输入框为空 | 写入队列 → CDP 派发纯 `/compact`（不追加续跑消息） |
 
@@ -610,7 +610,7 @@ agy-smart-compact/
 6. **精确输入框与提交流程**：
    - 必须使用精确选择器 `div[role="combobox"][contenteditable="true"][aria-label="Message input"][data-lexical-editor]`（权限弹窗出现时通用选择器会匹配 3 个可见输入框），且确认其为空后才写入；
    - 聚焦后通过 `Input.insertText` 写入并读回确认；
-   - 发送 `/compact` 时，第 1 次 `Enter` 将其转为 Lexical decorator 芯片，**第 2 次 `Enter`（`enter_twice`）正式清空提交**（普通续跑文本 1 次 `Enter` 即可）；派发完成后若需切回原会话可点击原侧栏链接，最后立即关闭 WebSocket。
+   - 发送 `/compact` 或 `/compact <续跑消息>` 时，**必须走两步 Lexical 芯片序列**（S3 实测直接写入 `/compact <msg>` 会被当作普通文本、不触发压缩）：`Input.insertText('/compact')` → 第 1 次 `Enter` 转为 `data-lexical-decorator="true"` 芯片 →（若有续跑消息）`Input.insertText(' ' + singleLineMsg)` → 第 2 次 `Enter` 正式清空提交（普通纯文本 1 次 `Enter` 即可）；派发完成后若需切回原会话可点击原侧栏链接，最后立即关闭 WebSocket。
    - **模型一致性与作用域说明**：经 UI 输入框派发的消息与 `/compact` 使用**该会话 UI 模型选择器当前选中的模型**（由用户日常选择），并非固定某个默认模型；实测确认该模型选择器**按会话独立保存**，非全局共享。
 
 ### 8.3 版本化选择器与安全隔离

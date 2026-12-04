@@ -45,8 +45,11 @@
   - `Stop` 收到明确可识别的终止原因（预期 `TERMINAL_CUSTOM_HOOK`）；
   - 会话不处于锁死状态，后续仍能接收 `/compact`。
 - **失败回退**：若单独 `user_markdown` + `terminate` 不显示提示，则改用可接受的 `errorMessage` 文案，或调整提示注入时机。
-- **结论**：待执行（批次 B，见 `spikes/RUNBOOK.md`）
-- **证据**：待填
+- **结论**：**已通过（契约修正：严禁使用 `metadata.user_markdown`，改用 `errorMessage + terminate`）**：
+  - 实测发现当前宿主存在 `metadata` 字段校验/scrub 缺陷：凡 `PreInvocation` 输出包含 `systemMessage.metadata.user_markdown`（`s2a`/`s2b`/`s2c`/`s2f`），整条 Hook 输出会被静默丢弃，导致提示未注入且 `terminate` 失效。
+  - 去除 `metadata.user_markdown` 后，纯 `{"terminationBehavior":"terminate"}`（`s2d`）以及 `{"injectSteps":[{"errorMessage":{"userMessage":"..."}}],"terminationBehavior":"terminate"}`（`s2e` `inv=0`、`s2c_err` `inv=1` 工具返回后）均 **100% 干净中止模型调用**，注入仅用户可见的 `SYSTEM_SDK|ERROR_MESSAGE`，`Stop` 稳定收到 `terminationReason: "TERMINAL_CUSTOM_HOOK"` 与 `fullyIdle: true`，且会话后续输入可正常恢复。
+  - 另确认插件支持免重启热加载，Hook 环境自带 `PLUGIN_DATA` 与 `PLUGIN_ROOT`，`PreInvocation` stdin 自带 `lastUserInput` 与 `modelName`。
+- **证据**：[s2-s3-s4-s10-hooks.md](../spikes/results/s2-s3-s4-s10-hooks.md)、[s2-probe-hook.mjs](../spikes/s2-probe-hook.mjs)
 
 ---
 
@@ -63,8 +66,11 @@
   - 压缩完成后自动继续执行并回答 `<message>`；
   - 单行化后的续跑指令在压缩后完整保留。
 - **失败回退**：若 App 端不支持带参 `/compact <message>` 续跑，则改为两步法：先发纯 `/compact`，待检测到压缩完成后再由 Sidecar 发送续跑消息。
-- **结论**：待执行（批次 B，见 `spikes/RUNBOOK.md`）
-- **证据**：待填
+- **结论**：**已通过（必须使用两步 Lexical 芯片序列）**：
+  - 原始文本直接 `insertText('/compact <msg>')` + 单次 `Enter` 会被当作普通文本提交，**不会触发压缩**（`S2-Probe` `i=33–34`）。
+  - 正确序列：`Input.insertText('/compact')` → 第 1 次 `Enter`（转为 `data-lexical-decorator="true"` 芯片）→ `Input.insertText(' <单行续跑消息>')` → 第 2 次 `Enter`。在 `S3-CompactMsg`（`a1e60bee`）实测中，14s 完成 `SYSTEM|CHECKPOINT`（`h_s=0.9471`）并自动继续执行 `PLANNER_RESPONSE`，完整保留并复述 `S3_CHIP_OK` 与 ` ⏎ ` 转义符。
+  - 换行测试 `insertText("line1\nline2")` 未触发提前提交；另发现 `PreInvocation` 会在 `/compact <msg>` 执行压缩**之前**触发，故 `pre_turn` 必须对自身派发或 `/compact` 开头输入直接放行 `{}` 防循环。
+- **证据**：[s2-s3-s4-s10-hooks.md](../spikes/results/s2-s3-s4-s10-hooks.md) 第 2 节、[s1-cdp.mjs](../spikes/s1-cdp.mjs)
 
 ---
 
@@ -84,8 +90,10 @@
   - 发现显式压缩标记步骤 `SYSTEM|CHECKPOINT`（全历史 54 次），在全部 50 次自动骤降事件中稳定出现，可作为比单纯 `N` 骤降更可靠的压缩检测信号；
   - 骤降后首步 `cr_cur / N_cur` 中位数为 `0`（压缩后前缀未命中缓存，符合预期）；$h_s$ 与 `cache_write` 归属仍需实机测量。
 - **S1 实机附带发现**：UI 派发 `/compact` 后 `USER_INPUT` 会展开为 429 字符模板（不以 `/compact` 开头），且 `SYSTEM|CHECKPOINT` 自带 `input_tokens`、`cache_read_tokens`、`output_tokens`（但不带 `model` 字段），可直接用于观测压缩请求自身的 $h_s$（见 [s1-s6-cdp.md](../spikes/results/s1-s6-cdp.md) 第 6 节）。需注意经 UI 派发的请求会使用该会话 UI 选择器当前选中的模型；可通过 `CHECKPOINT.n / last_PLANNER_RESPONSE.n` 是否落在 `0.95–1.15` 核对是否同模型。此前上轮记录的 3 个 `flash`“15–19 分钟未命中”数据点**已撤回**（压缩请求实际走了 UI 默认的 Claude 模型，导致 token 膨胀约 1.5 倍且无效）。
-- **结论**：待实机确认（批次 B 会话 2，见 `spikes/RUNBOOK.md`）
-- **证据**：[s7-summary.md](../spikes/results/s7-summary.md)（离线部分）
+- **结论**：**已通过**：
+  - **压缩标记与 $h_s$**：`SYSTEM|CHECKPOINT` 自带 `input_tokens` / `cache_read_tokens` / `output_tokens`；实机测得 `gemini-4-neon-high` 手动 `/compact <msg>` $h_s = 0.9471$（$O=1,248$、耗时 ~14s、$S=21,311$、$S/N_{pre}=0.367$），`gemini-4-neon-medium` 宿主自动压缩 $h_s = 0.9947$（$O=1,276$、$S=21,861$、$S/N_{pre}=0.0389$）；压缩后首步 `crTok = 0`。
+  - **Claude `cache_write` 归属**：核对 `claude-opus-5-5-high` 相邻冷热步（`i=519 in=223,678 cr=0` → `i=521 in=946 cr=223,545`），transcript 无独立 `cache_write_tokens` 字段，缓存写入合并计入 `input_tokens`，`N = in + cr` 在冷热步均准确无重复计数。
+- **证据**：[s2-s3-s4-s10-hooks.md](../spikes/results/s2-s3-s4-s10-hooks.md) 第 3 节、[s7-summary.md](../spikes/results/s7-summary.md)
 
 ---
 
@@ -201,8 +209,10 @@
   - `gemini-4-neon-high` 的 42 次自动骤降中 **92.86%**（全样本 78%）发生在用户输入之后，典型模式为 `USER_EXPLICIT|USER_INPUT -> SYSTEM|CHECKPOINT -> USER_EXPLICIT|USER_INPUT`（或伴随 `SYSTEM_SDK|SYSTEM_MESSAGE`），表明宿主多在**回合开始阶段**触发压缩；
   - `gemini-4-hydrogen-high` 的 8 次自动骤降则全部发生在轮内工具循环中（`userInputBetweenRatio = 0`，模式为 `MODEL|GENERIC ... -> SYSTEM|CHECKPOINT`）；
   - 压缩相对 `PreInvocation` 的先后时序仍需批次 B 实机确认。
-- **结论**：待实机确认（批次 B，见 `spikes/RUNBOOK.md`）
-- **证据**：[s7-summary.md](../spikes/results/s7-summary.md)（离线部分）
+- **结论**：**已通过（宿主自动压缩发生在 `PreInvocation` 之后）**：
+  - 在 `S10-Auto`（`05c6fc38`，`gemini-4-neon-medium`）推高上下文至 `561,764` 后发送新消息：`06:42:42.610Z` `PreInvocation(invocationNum=0, initialNumSteps=46)` 触发时 `checkpointCount=0`、`lastN=561,764`；放行后宿主才于 `06:42:46Z` 执行 `i=46 SYSTEM|CHECKPOINT`（`n=562,477, crTok=559,497`）并于 `i=47` 将上下文降至 `21,861`。
+  - 证实 `pre_turn` 可稳定在宿主自动压缩前抢跑拦截，**`turn_end` 应急模式维持默认关闭（确认 D10）**。
+- **证据**：[s2-s3-s4-s10-hooks.md](../spikes/results/s2-s3-s4-s10-hooks.md) 第 4 节、[s7-summary.md](../spikes/results/s7-summary.md)
 
 ---
 
@@ -229,13 +239,13 @@
 | ID | 验证主题 | 结论 | 对设计的影响 |
 | :- | :--- | :--- | :--- |
 | S1 | CDP 连接与最小化/失焦派发 `/compact` | **已通过**（`DevToolsActivePort` 随机端口、`enter_twice` 两次回车提交、后台/失焦均成功；Electron 不支持窗口最小化） | 主通道可行；D3 拟修订为读 `DevToolsActivePort` 优先；主输入框锁定精确 `INPUT_SEL` |
-| S2 | `PreInvocation` `terminate` 与 `user_markdown` | 待执行（批次 B 会话 2） | 冻结 `pre_turn`/`mid_task` Hook 返回结构 |
-| S3 | App 端 `/compact <message>` 语义与单行化 | 待执行（批次 B 会话 2） | 冻结续跑消息格式与单/两步派发流程 |
-| S4 | 压缩特征、$h_s$ 与 `cache_write` 归属 | 离线已见 `SYSTEM|CHECKPOINT` 与 `cr=0`；实机已确认 `CHECKPOINT` 自带 token 且 `/compact` 展开为 429 字符（S7 手动压缩 0 次偏低） | 优先用 `SYSTEM|CHECKPOINT` 检测压缩并用其 `crTok/n` 观测 $h_s$；其余待会话 2 |
+| S2 | `PreInvocation` `terminate` 与 `user_markdown` | **已通过（改用 `errorMessage + terminate`）**（`metadata.user_markdown` 会导致整条输出被宿主丢弃；`errorMessage + terminate` 在 `inv=0` 与 `inv=1` 均 100% 中止并报 `TERMINAL_CUSTOM_HOOK`） | 冻结 `pre_turn`/`mid_task` Hook 返回契约：必须用 `errorMessage` + `terminate`，禁用 `metadata.user_markdown` |
+| S3 | App 端 `/compact <message>` 语义与单行化 | **已通过**（必须用两步 Lexical 芯片序列；自动压缩并续跑回复，原文与 `⏎` 完整保留） | 冻结 CDP `/compact <msg>` 两步芯片输入与 `pre_turn` 对 `/compact`/`DISPATCHING` 放行防循环规则 |
+| S4 | 压缩特征、$h_s$ 与 `cache_write` 归属 | **已通过**（`CHECKPOINT` 自带 token；`h_s=0.947–0.995`、`O≈1.25k`、`S≈21.5k`、耗时 ~14s；Claude `cache_write` 计入 `inTok` 无重复计数） | 校准成本模型默认 $O \approx 1,500$、$h_s \approx 0.94$、$S_{base} \approx 21\text{k}$；确认 `N = in + cr` 准确 |
 | S5 | Sidecar 环境、共享目录与 `agentapi` 兜底 | 待执行（批次 B 会话 3） | 冻结状态目录路径与兜底续跑契约 |
 | S6 | 多窗口/后台会话路由与防误投 | **已通过**（`sidebar_click` 无焦点切入/切回、路由 mismatch 立即 `SAFETY ABORT`） | 冻结精确 `INPUT_SEL` + 双重路由校验 + `GetConversation.runState` 空闲门控 |
 | S7 | 历史扫描学习宿主阈值 $H$ | **已通过**（`neon=259k`, `hydrogen=509k`, `TTL≈3600s`, `p_c=0.82`；手动 0 次因 `/compact` 展开存在漏计） | 确立各模型 $H$ 基线与 TTL 按模型族学习原则；`gemini` 离线 `3600s` 后经 S11 与 v2.37.0 ~19m 拐点复核，D13 采纳保守默认 `900s`、`idle_edge` 改为默认关闭 |
 | S8 | Windows Hook 延迟基准 | **已通过（D12 修订指标，内部 p95 < 13ms）** | 已采纳：G1 拆分、仅两 Hook、入口快速门控（D12） |
 | S9 | 后台任务与子代理状态判定 | **已通过**（已建立 `RUNNING`/`DONE`/`SYSTEM_MESSAGE` 规则） | 冻结 `mid_task` 活跃任务集合与保守兜底门控规则 |
-| S10 | 宿主自动压缩相对 `PreInvocation` 的时机 | 离线见 neon 92.9% 在用户输入后压缩；待实机（会话 2） | 若发生在 `PreInvocation` 前，需启用 `turn_end` 应急并评估下调 `mid_task` |
+| S10 | 宿主自动压缩相对 `PreInvocation` 的时机 | **已通过**（实测宿主自动 `CHECKPOINT` 发生在 `PreInvocation` 放行之后） | `pre_turn` 可稳定抢跑；`turn_end` 应急模式维持默认关闭（确认 D10） |
 | S11 | `idle_edge` 计时热压缩实测与竞态 | **已通过**（`gemini-4-neon` 唯一前缀 900s 内全热 `convHit ≥ 0.9158`、`TTL > 900s`、并发提交排队在 `CHECKPOINT` 后） | 已采纳方案 A：D13 `gemini` 默认 TTL 设为保守 `900s`，D11 `idle_edge` 改为默认关闭可选，`pre_turn` 回归默认主力；成本模型需处理 ~20k 跨会话共享系统前缀 |
