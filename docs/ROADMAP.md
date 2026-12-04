@@ -26,7 +26,7 @@ flowchart LR
 - [x] **S2**：已实测 `PreInvocation` `terminate`（`inv=0` 与 `inv=1`）；发现 `metadata.user_markdown` 会导致输出被宿主丢弃，冻结改用 `errorMessage + terminate`（稳定上报 `TERMINAL_CUSTOM_HOOK`）。
 - [x] **S3**：已验证 `/compact <message>` 必须使用两步 Lexical 芯片序列，自动压缩并续跑回复且完整保留单行化 `⏎` 原文；冻结 `pre_turn` 防自循环规则。
 - [x] **S4**：已采集实机 $h_s$（`0.947–0.995`）、$O$（`~1.25k`）、$S$（`~21.5k`）、耗时（`~14s`）及 Claude `cache_write` 归属（计入 `input_tokens`，`N = in + cr` 无重复计数）。
-- [ ] **S5**：核对 Sidecar 环境变量、共享数据目录及 `agentapi send-message` 普通文本唤醒能力。
+- [x] **S5**：已核对 Sidecar 免重启热启动、与 Hook 共享同一 `PLUGIN_DATA`（含 `ANTIGRAVITY_LS_ADDRESS`/`CSRF`/`agentapi`）、默认 `agentapi send-message` 保持原模型与热缓存唤醒，并冻结 `pre_turn` 仅限 `USER_INPUT` 防重入规则。
 - [x] **S6**：已验证单页 `/c/<cid>` 路由、侧栏无焦点切入/切回、精确 `INPUT_SEL` 及路由失配 `SAFETY ABORT`。
 - [x] **S7**：已完成 831 目录 / 35,922 步离线扫描，学习宿主阈值 $H$ 基线与继续概率 $p_c$。
 - [x] **S8**：已完成 Windows 冷启动 100 次基准，按 D12 指标通过（Hook 内部耗时 p95 ≤ 12.34ms）。

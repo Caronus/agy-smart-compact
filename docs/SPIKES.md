@@ -109,8 +109,11 @@
   - 确定 Hook 与 Sidecar 共享读写无权限冲突的目录；
   - `agentapi send-message` 能可靠唤醒会话并触发下一轮。
 - **失败回退**：若 Hook 与 Sidecar 环境变量路径不一致，统一约定使用 `%USERPROFILE%\.gemini\antigravity\plugin_data\agy-smart-compact\`。
-- **结论**：待执行（批次 B，见 `spikes/RUNBOOK.md`）
-- **证据**：待填
+- **结论**：**已通过（免重启热启动、共享同一 `PLUGIN_DATA`、兜底唤醒闭环验证成立）**：
+  - **环境与共享目录**：Sidecar 在修改 `config.json` 后 6 秒内免重启热拉起；Hook 与 Sidecar 拿到的 **`PLUGIN_DATA` 指向完全一致的目录**（`%USERPROFILE%\.gemini\antigravity\plugin_data\<pluginName>`），交叉读写零权限冲突（`canReadSidecarProbe = true`）。Sidecar 同时自带 `ANTIGRAVITY_LS_ADDRESS`、`ANTIGRAVITY_CSRF_TOKEN`、`ANTIGRAVITY_EXECUTABLE_DATA_DIR`、`ANTIGRAVITY_AGENTAPI_EXE` 及 `PATH` 中的 `agentapi.bat`。
+  - **兜底唤醒契约**：不带 `--as-user` 的 **`agentapi send-message <cid> "<msg>"`** 可在 `terminate` 暂停后可靠唤醒会话，并**保持会话原模型与热缓存**（`gemini-4-neon-high`, `crTok=23,315`）；而带 `--as-user` 但未指定 `--model` 会静默切换至 `flash` 默认模型导致缓存失效。`--as-user "/compact"` 亦确认不触发压缩（再次印证 D2）。
+  - **防重入与路由边界**：发现异步 `SYSTEM_MESSAGE` 若被 `terminate` 会导致宿主 `fullyIdle: false` 持续重入，故冻结 `pre_turn` **仅在最新步骤为 `USER_EXPLICIT|USER_INPUT` 时触发**；另发现目标不在侧栏链接中时 `pushState` 无法挂载视图，此时直接走 `agentapi` 兜底。
+- **证据**：[s5-sidecar.md](../spikes/results/s5-sidecar.md)、[s5-probe-sidecar.mjs](../spikes/s5-probe-sidecar.mjs)、[s2-manage.mjs](../spikes/s2-manage.mjs)
 
 ---
 
@@ -242,7 +245,7 @@
 | S2 | `PreInvocation` `terminate` 与 `user_markdown` | **已通过（改用 `errorMessage + terminate`）**（`metadata.user_markdown` 会导致整条输出被宿主丢弃；`errorMessage + terminate` 在 `inv=0` 与 `inv=1` 均 100% 中止并报 `TERMINAL_CUSTOM_HOOK`） | 冻结 `pre_turn`/`mid_task` Hook 返回契约：必须用 `errorMessage` + `terminate`，禁用 `metadata.user_markdown` |
 | S3 | App 端 `/compact <message>` 语义与单行化 | **已通过**（必须用两步 Lexical 芯片序列；自动压缩并续跑回复，原文与 `⏎` 完整保留） | 冻结 CDP `/compact <msg>` 两步芯片输入与 `pre_turn` 对 `/compact`/`DISPATCHING` 放行防循环规则 |
 | S4 | 压缩特征、$h_s$ 与 `cache_write` 归属 | **已通过**（`CHECKPOINT` 自带 token；`h_s=0.947–0.995`、`O≈1.25k`、`S≈21.5k`、耗时 ~14s；Claude `cache_write` 计入 `inTok` 无重复计数） | 校准成本模型默认 $O \approx 1,500$、$h_s \approx 0.94$、$S_{base} \approx 21\text{k}$；确认 `N = in + cr` 准确 |
-| S5 | Sidecar 环境、共享目录与 `agentapi` 兜底 | 待执行（批次 B 会话 3） | 冻结状态目录路径与兜底续跑契约 |
+| S5 | Sidecar 环境、共享目录与 `agentapi` 兜底 | **已通过**（免重启热启动；Hook/Sidecar 共享同一 `PLUGIN_DATA`；默认 `agentapi send-message` 保持原模型与热缓存唤醒） | 冻结共享 `PLUGIN_DATA`、无 `--as-user` 兜底唤醒与 `pre_turn` 仅限 `USER_INPUT` 触发防重入规则 |
 | S6 | 多窗口/后台会话路由与防误投 | **已通过**（`sidebar_click` 无焦点切入/切回、路由 mismatch 立即 `SAFETY ABORT`） | 冻结精确 `INPUT_SEL` + 双重路由校验 + `GetConversation.runState` 空闲门控 |
 | S7 | 历史扫描学习宿主阈值 $H$ | **已通过**（`neon=259k`, `hydrogen=509k`, `TTL≈3600s`, `p_c=0.82`；手动 0 次因 `/compact` 展开存在漏计） | 确立各模型 $H$ 基线与 TTL 按模型族学习原则；`gemini` 离线 `3600s` 后经 S11 与 v2.37.0 ~19m 拐点复核，D13 采纳保守默认 `900s`、`idle_edge` 改为默认关闭 |
 | S8 | Windows Hook 延迟基准 | **已通过（D12 修订指标，内部 p95 < 13ms）** | 已采纳：G1 拆分、仅两 Hook、入口快速门控（D12） |

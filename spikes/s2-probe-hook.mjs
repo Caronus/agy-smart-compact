@@ -202,6 +202,12 @@ async function main() {
     envKeys: interestingEnvKeys,
     hasPluginDataEnv: Boolean(process.env.PLUGIN_DATA),
     hasPluginRootEnv: Boolean(process.env.PLUGIN_ROOT),
+    pluginDataPath: process.env.PLUGIN_DATA || null,
+    pluginRootPath: process.env.PLUGIN_ROOT || null,
+    canReadSidecarProbe: Boolean(
+      process.env.PLUGIN_DATA &&
+        fs.existsSync(path.join(process.env.PLUGIN_DATA, 'sidecar-rw-probe.txt'))
+    ),
   };
 
   fs.mkdirSync(path.dirname(LOG_PATH), { recursive: true });

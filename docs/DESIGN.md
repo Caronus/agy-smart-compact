@@ -194,7 +194,7 @@ $$G = N h_s d - O r - S,\quad L = N(1 - h_s d) + O r,\quad E = p_c G - (1 - p_c)
 
 | 触发器 | 角色 | Hook 挂载点 | 触发条件 | 动作与续跑消息 |
 | :--- | :--- | :--- | :--- | :--- |
-| **`pre_turn`** | **默认主力** | `PreInvocation` (`invocationNum == 0`) | 非 `/compact` 且非 `DISPATCHING` 态（S3 防自循环）；$N \ge 0.50H$ 且成本收益 $B > 0$；**或** $N + \hat{k} \times g_{avg} \ge 0.85H$（$g_{avg}$ 为近期每次调用平均上下文增量） | 写入队列 → 注入 `errorMessage` 提示（S2 禁用 `metadata.user_markdown`）→ `terminationBehavior: "terminate"` → CDP 两步芯片序列派发 `/compact <原文续跑>` |
+| **`pre_turn`** | **默认主力** | `PreInvocation` (`invocationNum == 0`) | 最新步骤为 `USER_EXPLICIT\|USER_INPUT`（S5 防异步消息重入循环）、非 `/compact` 且非 `DISPATCHING` 态（S3 防自循环）；$N \ge 0.50H$ 且成本收益 $B > 0$；**或** $N + \hat{k} \times g_{avg} \ge 0.85H$（$g_{avg}$ 为近期每次调用平均上下文增量） | 写入队列 → 注入 `errorMessage` 提示（S2 禁用 `metadata.user_markdown`）→ `terminationBehavior: "terminate"` → CDP 两步芯片序列派发 `/compact <原文续跑>` |
 | **`mid_task`** | **安全网** | `PreInvocation` (`invocationNum > 0`) | $N \ge 0.85H$，**且** `transcript.jsonl` 显示当前无运行中的后台命令或子代理（S9 规则；无法确定时不触发） | 写入队列 → 注入 `errorMessage` 提示（S2 禁用 `metadata.user_markdown`）→ `terminationBehavior: "terminate"` → CDP 两步芯片序列派发 `/compact <中断续跑>` |
 | **`idle_edge`** | **可选（默认关闭，`triggers.idleEdge=false`）** | `Stop` 布防 + Sidecar 计时器 | **仅当用户显式开启时生效**。**布防**：`Stop` (`NO_TOOL_CALL` 且 `fullyIdle == true`) 且 $N \ge 0.50H$（`TERMINAL_CUSTOM_HOOK` 不布防），写入 `fireAt = lastStepAt + TTL - marginSec`（默认提前 45s，`TTL - marginSec < 60s` 时不布防；同一 `cid` 新布防替换旧布防；TTL 按模型族学习，见 §4.1）。**到点复核**：无新步骤、CDP 确认输入框为空/会话匹配/UI 空闲、$N \ge 0.50H$、$h_s \ge 0.7$、冷却满足且布防后未压缩、期望收益 $E > 0$ | Sidecar 派发纯 `/compact`（不追加续跑消息） |
 | **`turn_end`** | **应急（默认关闭，`triggers.turnEnd=false`）** | `Stop` (`terminationReason == "NO_TOOL_CALL"` 且 `fullyIdle == true`) | 仅当 S10 证实宿主会在 `PreInvocation` 之前自动压缩时启用；`Stop` 且 `NO_TOOL_CALL` 且 `fullyIdle`，$N \ge 0.95H$，CDP 确认输入框为空 | 写入队列 → CDP 派发纯 `/compact`（不追加续跑消息） |
@@ -409,11 +409,11 @@ sequenceDiagram
 | `core/state-store.mjs` | 每会话 JSON 状态原子写（临时文件 + `rename`）与租约锁管理 |
 | `core/config.mjs` | 合并默认配置、`config.json` 与 `AGY_SMART_COMPACT_*` 环境变量 |
 | `core/cdp-client.mjs` | 基于 Node 24 内置 `fetch` + `WebSocket` 的轻量 CDP 客户端，读取 `profiles/ui-selectors.json` |
-| `core/i18n.mjs` | 中英文 `user_markdown` 提示与错误文案 |
+| `core/i18n.mjs` | 中英文 `errorMessage` 提示与续跑消息文案（S2 已禁用 `metadata.user_markdown`） |
 | `hooks/_run.mjs` | Hook 公共执行壳：解析 stdin、设置 1.5s 内部软超时、捕获一切异常并输出 `{}` 防止阻塞宿主；入口快速门控：比对 state 中记录的 transcript `mtime/size`，无变化则直接输出 `{}`；禁止启动期动态 import |
 | `hooks/pre-invocation.mjs` | 仅评估 `pre_turn`（`invocationNum == 0`）与 `mid_task`（`invocationNum > 0`）；首次调用时惰性初始化会话状态与模型档案 |
 | `hooks/stop.mjs` | 同步 `fullyIdle` 状态、检测压缩完成、布防 `idle_edge`；仅在 `triggers.turnEnd` 启用时评估应急 `turn_end` |
-| `sidecars/actuator/actuator.mjs` | 消费 `queue/pending`、管理 `idle_edge` 计时器与到点复核、执行 CDP 校验与派发、180s 骤降验收、重试及 `agentapi` 兜底续跑 |
+| `sidecars/actuator/actuator.mjs` | 消费共享 `PLUGIN_DATA` 中的 `queue/pending`、可选管理 `idle_edge` 计时器、通过 `ANTIGRAVITY_LS_ADDRESS` 校验 `runState`、执行 CDP 校验与派发、180s 骤降验收、重试及不带 `--as-user` 的 `agentapi send-message` 兜底续跑（S5 证实保持原模型与热缓存） |
 | `scripts/create-shortcut.mjs` | 兜底脚本：仅在 `DevToolsActivePort` 缺失时生成或卸载带 `--remote-debugging-port=0 --remote-debugging-address=127.0.0.1` 的快捷方式 |
 | `scripts/link-dev.mjs` | 将本仓库软链接/目录联接（junction）到全局插件目录以便调试 |
 | `scripts/scan-history.mjs` | Phase 0 S7 一次性只读历史扫描，输出 `learned/models.json` 初始基线 |
@@ -606,7 +606,7 @@ agy-smart-compact/
 2. **匹配目标 Page**：筛选 `type === "page"` 且 URL 匹配 `^https://127\.0\.0\.1(?::\d+)?/c/`（主应用采用带独立端口号的单页路由 `/c/<cid>`）。
 3. **派发前空闲校验**：通过有文档的 `ConversationService/GetConversation` 确认目标会话 `state.runState === "RUN_STATE_IDLE"`，避免在运行中或权限审批弹窗态下抢占。
 4. **建立 WebSocket**：使用 Node 24 内置 `WebSocket` 连接 `webSocketDebuggerUrl`（Electron 未实现 `Browser.getWindowForTarget` / `setWindowBounds`，执行器不控制窗口尺寸/最小化）。
-5. **侧栏无焦点路由与双重校验**：若当前路由 `location.pathname` 不等于 `/c/<targetCid>`，点击侧栏 `a[href="/c/<targetCid>"]` 切换；**紧挨着 `Input.insertText` 之前与 `Enter` 提交之前**必须各复核一次 `location.pathname === "/c/" + targetCid`，任一不匹配立即中止并清空未提交输入。
+5. **侧栏无焦点路由与双重校验**：若当前路由 `location.pathname` 不等于 `/c/<targetCid>`，点击侧栏 `a[href="/c/<targetCid>"]` 切换（若目标不在侧栏中，`pushState` 无法挂载视图，应直接放弃 CDP 并走 `agentapi` 兜底，见 S5）；**紧挨着 `Input.insertText` 之前与 `Enter` 提交之前**必须各复核一次 `location.pathname === "/c/" + targetCid`，任一不匹配立即中止并清空未提交输入。
 6. **精确输入框与提交流程**：
    - 必须使用精确选择器 `div[role="combobox"][contenteditable="true"][aria-label="Message input"][data-lexical-editor]`（权限弹窗出现时通用选择器会匹配 3 个可见输入框），且确认其为空后才写入；
    - 聚焦后通过 `Input.insertText` 写入并读回确认；
