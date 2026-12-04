@@ -8,9 +8,10 @@ import { recordBehaviorSample, recordCompactionSample } from '../core/calibratio
 import { DEFAULT_CONFIG } from '../core/config.mjs';
 import { loadLearnedBehavior, loadLearnedModels, resolveModelProfile } from '../core/model-profiles.mjs';
 import { enqueueRequest } from '../core/queue.mjs';
-import { appendDecisionLog, writeSessionState } from '../core/state-store.mjs';
+import { appendDecisionLog, hashCid, writeSessionState } from '../core/state-store.mjs';
 import { runDoctor } from '../scripts/doctor.mjs';
 import { buildDistPackage, validatePackage } from '../scripts/pack-check.mjs';
+import { formatReviewReport, reviewObserveLogs } from '../scripts/review-observe.mjs';
 import { scanHistoryDirectory } from '../scripts/scan-history.mjs';
 import { collectStatus, formatStatusReport } from '../scripts/status.mjs';
 
@@ -259,6 +260,116 @@ describe('Phase 3 & 4: doctor, status, and pack-check tools', () => {
       assert.ok(!fs.existsSync(path.join(distDir, 'docs')));
     } finally {
       fs.rmSync(tmpOut, { recursive: true, force: true });
+    }
+  });
+
+  it('review-observe computes ground-truth worth_in_turn vs not_worth verdicts from local transcripts', () => {
+    const tmpData = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-sc-rev-d-'));
+    const tmpBrain = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-sc-rev-b-'));
+    const t0 = Date.parse('2026-12-04T08:00:00Z');
+    try {
+      const cidWorth = 'conv-review-worth';
+      const cidShort = 'conv-review-short';
+
+      // Session 1: 12 planner steps actually ran in that turn -> worth_in_turn
+      const worthSteps = [
+        {
+          step_index: 1,
+          source: 'USER_EXPLICIT',
+          type: 'USER_INPUT',
+          status: 'DONE',
+          created_at: new Date(t0).toISOString(),
+          content: '重构整个模块并跑完所有测试',
+        },
+      ];
+      for (let i = 0; i < 12; i++) {
+        worthSteps.push({
+          step_index: 2 + i,
+          source: 'MODEL',
+          type: 'PLANNER_RESPONSE',
+          status: 'DONE',
+          created_at: new Date(t0 + (i + 1) * 5000).toISOString(),
+          model: 'gemini-4-neon-high',
+          input_tokens: 15000,
+          cache_read_tokens: 285000,
+        });
+      }
+      writeJsonl(path.join(tmpBrain, cidWorth, '.system_generated', 'logs', 'transcript.jsonl'), worthSteps);
+
+      // Session 2: only 1 planner step ran -> not_worth
+      writeJsonl(path.join(tmpBrain, cidShort, '.system_generated', 'logs', 'transcript.jsonl'), [
+        {
+          step_index: 1,
+          source: 'USER_EXPLICIT',
+          type: 'USER_INPUT',
+          status: 'DONE',
+          created_at: new Date(t0).toISOString(),
+          content: 'hostThreshold指的是什么？',
+        },
+        {
+          step_index: 2,
+          source: 'MODEL',
+          type: 'PLANNER_RESPONSE',
+          status: 'DONE',
+          created_at: new Date(t0 + 5000).toISOString(),
+          model: 'gemini-4-neon-high',
+          input_tokens: 5000,
+          cache_read_tokens: 285000,
+        },
+      ]);
+
+      const logFile = path.join(tmpData, 'logs', 'decisions-20261204.jsonl');
+      writeJsonl(logFile, [
+        {
+          ts: t0 + 500,
+          cidHash: hashCid(cidWorth),
+          hook: 'PreInvocation',
+          invNum: 0,
+          model: 'gemini-4-neon-high',
+          n: 300000,
+          h: 0.95,
+          idleSec: 60,
+          kHat: 12,
+          benefit: 100000,
+          trigger: 'pre_turn',
+          action: 'observe_only',
+          reason: 'pre_turn_cost_positive',
+        },
+        {
+          ts: t0 + 500,
+          cidHash: hashCid(cidShort),
+          hook: 'PreInvocation',
+          invNum: 0,
+          model: 'gemini-4-neon-high',
+          n: 290000,
+          h: 0.99,
+          idleSec: 60,
+          kHat: 8,
+          benefit: 60000,
+          trigger: 'pre_turn',
+          action: 'observe_only',
+          reason: 'pre_turn_cost_positive',
+        },
+      ]);
+
+      const report = reviewObserveLogs({
+        dataDir: tmpData,
+        brainRoot: tmpBrain,
+        logFile,
+        nowMs: t0 + 600000,
+      });
+      assert.equal(report.counts.uniqueDecisions, 2);
+      assert.equal(report.counts.worth_in_turn, 1);
+      assert.equal(report.counts.not_worth, 1);
+      assert.equal(report.worthRatePct, 50);
+
+      const text = formatReviewReport(report);
+      assert.match(text, /本轮即回本/);
+      assert.match(text, /真压反亏/);
+      assert.match(text, /重构整个模块/);
+    } finally {
+      fs.rmSync(tmpData, { recursive: true, force: true });
+      fs.rmSync(tmpBrain, { recursive: true, force: true });
     }
   });
 });

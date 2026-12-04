@@ -9,6 +9,12 @@ export const MAX_K_HAT = 60;
 const COMPLEX_INTENT_RE =
   /(实现|重构|迁移|批量|全部|修复所有|\bimplement\b|\brefactor\b|\bmigrate\b|\ball\b)/i;
 
+const ACTION_INTENT_RE =
+  /(写|改|修|删|跑|运行|测试|提交|推送|启动|执行|安装|同步|创建|新增|开始|继续|进行|补全|排查|调试|清理|整理|部署|\bbuild\b|\bfix\b|\bedit\b|\brun\b|\btest\b|\bpush\b|\bcommit\b|\bstart\b|\bcreate\b|\badd\b|\bupdate\b|\bdeploy\b|\bdebug\b|\bcontinue\b)/i;
+
+const QUESTION_INTENT_RE =
+  /([?？]|什么|怎么|如何|为什么|能否|可以吗|是否|是不是|指的是|区别|解释|讲讲|看看|需要.*吗|\bwhat\b|\bwhy\b|\bhow\b|\bdoes\b|\bexplain\b|\bmean\b)/i;
+
 export function updateInvocationsEma(prevEma, observedInvocations) {
   const obs = Number(observedInvocations);
   if (!Number.isFinite(obs) || obs <= 0) {
@@ -19,16 +25,36 @@ export function updateInvocationsEma(prevEma, observedInvocations) {
   return Math.round(next * 100) / 100;
 }
 
+function extractUserRequestText(raw) {
+  const s = String(raw || '');
+  const m = /<USER_REQUEST>([\s\S]*?)<\/USER_REQUEST>/i.exec(s);
+  return (m ? m[1] : s).replace(/<ADDITIONAL_METADATA>[\s\S]*$/i, '').trim();
+}
+
 export function forecastRemainingCalls({ invocationsEma, userInput = '' } = {}) {
   const base =
     Number.isFinite(invocationsEma) && invocationsEma > 0
       ? invocationsEma
       : DEFAULT_INVOCATIONS_EMA;
-  const text = typeof userInput === 'string' ? userInput : '';
+  const text = extractUserRequestText(typeof userInput === 'string' ? userInput : '');
+
+  const isComplex = COMPLEX_INTENT_RE.test(text);
+  const isAction = ACTION_INTENT_RE.test(text);
+
+  // Downscale short non-action questions & tiny conversational replies (e.g. "ok", "什么是X？")
+  // so high-EMA coding sessions do not prematurely compact before a 1-2 call Q&A turn.
+  if (!isComplex && !isAction) {
+    if (text.length === 0 || text.length <= 20) {
+      return Math.max(1, Math.min(2, Math.round(base * 0.25)));
+    }
+    if (text.length <= 60 && QUESTION_INTENT_RE.test(text)) {
+      return Math.max(1, Math.min(3, Math.round(base * 0.3)));
+    }
+  }
 
   let factor = 1.0;
   if (text.length > 400) factor *= 1.5;
-  if (COMPLEX_INTENT_RE.test(text)) factor *= 1.5;
+  if (isComplex) factor *= 1.5;
 
   return Math.max(1, Math.min(MAX_K_HAT, Math.round(base * factor)));
 }

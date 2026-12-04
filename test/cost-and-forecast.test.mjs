@@ -103,6 +103,13 @@ describe('task-forecast', () => {
       forecastRemainingCalls({ invocationsEma: 50, userInput: 'a'.repeat(500) + ' implement' }),
       60
     );
+    // Short pure questions & tiny conversational replies are downscaled to avoid premature compaction
+    assert.ok(forecastRemainingCalls({ invocationsEma: 12, userInput: 'ok' }) <= 2);
+    assert.ok(forecastRemainingCalls({ invocationsEma: 12, userInput: '' }) <= 2);
+    assert.ok(forecastRemainingCalls({ invocationsEma: 12, userInput: 'hostThreshold指的是什么？' }) <= 3);
+    assert.ok(forecastRemainingCalls({ invocationsEma: 12, userInput: '详细教我如何查看observe的记录？' }) <= 3);
+    // Action commands keep full forecast
+    assert.equal(forecastRemainingCalls({ invocationsEma: 10, userInput: '直接把Phase2写完，开始' }), 10);
   });
 });
 
