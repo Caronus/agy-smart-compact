@@ -108,7 +108,7 @@
 | $\hat{k}$ | 预计接下来还会发生的模型调用次数 | `task-forecast` 估算 |
 | $h_s$ | 压缩请求自身对前序上下文的缓存命中率 | 默认 0（保守），S4/S11 实测校准；注意 Gemini 隐式前缀缓存跨会话共享（新会话首轮即命中约 19k–21k 系统前缀），成本模型中的 $h$ 与 $h_s$ 应扣除共享前缀，或接受其为常驻热部分 |
 | $H$ | 宿主自动压缩阈值 | S7 从历史学习，缺省为模型窗口 $\times 0.80$ |
-| $\text{TTL}$ | 缓存空闲 TTL | 按模型族从 `learned/models.json` 学习；未学习时 claude 300s、gemini 3600s（S7 实测）、其他 300s |
+| $\text{TTL}$ | 缓存空闲 TTL | 按模型族从 `learned/models.json` 学习；未学习时 claude 300s、gemini 900s（S11 验证 900s 热且留足 ~19m 拐点余量）、其他 300s |
 
 ### 4.2 数学公式（以未缓存输入 token 当量计价）
 
@@ -136,7 +136,7 @@ $$B = \hat{k}\Delta - C_{cmp}$$
 
 ### 4.3 长任务前 vs 结束后：算例与结论
 
-**结论：推荐：若实测 $h_s$ 高，优先在回合结束后、TTL 临界点做热压缩（`idle_edge`）；否则在长任务开始前压缩（`pre_turn`）。**
+**结论：默认策略以长任务开始前压缩（`pre_turn`）为主力、`mid_task` 为安全网；在 Gemini ~15–19 分钟隐式缓存窗口内，`pre_turn` 天然享受热压缩（$h_s \approx 0.945$）。TTL 临界热压缩（`idle_edge`）保留为默认关闭的可选开关（见 D11 修订），适合短 TTL 模型（如 Claude 300s）或有明确需求的场景按需开启。**
 
 假设场景：$N = 200\text{k}$、$S = 25\text{k}$、$O = 4\text{k}$、$r = 5$、$d = 0.90$、$h = 0.95$，即将执行一个包含 40 次模型调用的长任务（$\hat{k} = 40$）：
 
@@ -174,7 +174,7 @@ $$B = \hat{k}\Delta - C_{cmp}$$
 | 在缓存过期（TTL）前回来继续 | 约 $N(1 - h_s d) + O r + S$ | 基本相同 | 打平（热压缩省等待） |
 | 在缓存过期（TTL）后回来继续 | 比任务前少付约 $N h_s d \approx 171\text{k}$ | 基准（约 $O r + S$） | **任务后热压缩** |
 
-尽管热压缩在成本上占优，回合结束后**立即**压缩仍有两项现实缺陷：一是容易丢失用户紧接着追问细节所需的上下文；二是压缩耗时数十秒期间存在用户输入竞态。因此本插件不在 `Stop` 时立即派发，而是在 **TTL 临界点**（Claude 约 4 分 15 秒；Gemini 实测 TTL≈3600s，约 59 分钟；`fireAt = lastStepAt + TTL - 45s`，其中 TTL 按模型族取值）触发 `idle_edge`：这段空闲后未追问通常意味着不会立刻追问局部细节，且压缩耗时藏在用户离开期间。
+尽管热压缩在成本上占优，回合结束后**立即**压缩仍有两项现实缺陷：一是容易丢失用户紧接着追问细节所需的上下文；二是压缩耗时数十秒期间存在用户输入竞态。因此若开启 `idle_edge`，插件不在 `Stop` 时立即派发，而是在 **TTL 临界点**（Claude 约 4 分 15 秒；Gemini 保守默认值 `900s` 对应约 14 分 15 秒；`fireAt = lastStepAt + TTL - 45s`，其中 TTL 按模型族取值）触发：这段空闲后未追问通常意味着不会立刻追问局部细节，且压缩耗时藏在用户离开期间。
 
 以「不压缩」为基准（保守忽略后续多轮节省），`idle_edge` 收益 $G$、误判损失 $L$ 与期望收益 $E$ 为：
 
@@ -182,7 +182,7 @@ $$G = N h_s d - O r - S,\quad L = N(1 - h_s d) + O r,\quad E = p_c G - (1 - p_c)
 
 其中 $p_c$ 为「高上下文回合结束后，空闲超过 TTL 仍在同一会话继续的概率」，由 S7 历史扫描统计并写入 `learned/behavior.json`（未学习前默认 `0.5`）。代入算例（$N = 200\text{k}$、$h_s d = 0.85$、$O = 4\text{k}$、$r = 5$、$S = 25\text{k}$）：$G \approx 126\text{k}$、$L \approx 49\text{k}$，盈亏平衡点仅需 $p_c \approx 28\%$。
 
-**关键前提**：若实测 $h_s$ 偏低（未达到 `idleEdge.minHs = 0.7`），热启动不再带来明显成本优势，`idle_edge` 自动不发动，回退由 `pre_turn` 主导。
+**默认开关与关键前提**：鉴于 Gemini 隐式缓存实际失效拐点约在 19 分钟、常规交互下 `pre_turn` 已天然命中热缓存，且长空闲后台切会话收益与复杂度/打扰感不成正比，**`triggers.idleEdge` 默认设为 `false`（D11 修订）**；手动开启后，若实测 $h_s$ 未达到 `idleEdge.minHs = 0.7`，`idle_edge` 亦自动不发动，回退由 `pre_turn` 主导。
 
 ---
 
@@ -194,9 +194,9 @@ $$G = N h_s d - O r - S,\quad L = N(1 - h_s d) + O r,\quad E = p_c G - (1 - p_c)
 
 | 触发器 | 角色 | Hook 挂载点 | 触发条件 | 动作与续跑消息 |
 | :--- | :--- | :--- | :--- | :--- |
-| **`idle_edge`** | **条件满足时优先** | `Stop` 布防 + Sidecar 计时器 | **布防**：`Stop` (`NO_TOOL_CALL` 且 `fullyIdle == true`) 且 $N \ge 0.50H$（`TERMINAL_CUSTOM_HOOK` 不布防），写入 `fireAt = lastStepAt + TTL - marginSec`（默认提前 45s，`TTL - marginSec < 60s` 时不布防；同一 `cid` 新布防替换旧布防；TTL 按模型族学习，见 §4.1）。**到点复核**：无新步骤、CDP 确认输入框为空/会话匹配/UI 空闲、$N \ge 0.50H$、$h_s \ge 0.7$、冷却满足且布防后未压缩、期望收益 $E > 0$ | Sidecar 派发纯 `/compact`（不追加续跑消息） |
-| **`pre_turn`** | **主力兜底** | `PreInvocation` (`invocationNum == 0`) | $N \ge 0.50H$ 且成本收益 $B > 0$；**或** $N + \hat{k} \times g_{avg} \ge 0.85H$（$g_{avg}$ 为近期每次调用平均上下文增量） | 写入队列 → 注入 `user_markdown` 提示 → `terminationBehavior: "terminate"` → CDP 派发 `/compact <原文续跑>` |
+| **`pre_turn`** | **默认主力** | `PreInvocation` (`invocationNum == 0`) | $N \ge 0.50H$ 且成本收益 $B > 0$；**或** $N + \hat{k} \times g_{avg} \ge 0.85H$（$g_{avg}$ 为近期每次调用平均上下文增量） | 写入队列 → 注入 `user_markdown` 提示 → `terminationBehavior: "terminate"` → CDP 派发 `/compact <原文续跑>` |
 | **`mid_task`** | **安全网** | `PreInvocation` (`invocationNum > 0`) | $N \ge 0.85H$，**且** `transcript.jsonl` 显示当前无运行中的后台命令或子代理（S9 规则；无法确定时不触发） | 写入队列 → 注入 `user_markdown` 提示 → `terminationBehavior: "terminate"` → CDP 派发 `/compact <中断续跑>` |
+| **`idle_edge`** | **可选（默认关闭，`triggers.idleEdge=false`）** | `Stop` 布防 + Sidecar 计时器 | **仅当用户显式开启时生效**。**布防**：`Stop` (`NO_TOOL_CALL` 且 `fullyIdle == true`) 且 $N \ge 0.50H$（`TERMINAL_CUSTOM_HOOK` 不布防），写入 `fireAt = lastStepAt + TTL - marginSec`（默认提前 45s，`TTL - marginSec < 60s` 时不布防；同一 `cid` 新布防替换旧布防；TTL 按模型族学习，见 §4.1）。**到点复核**：无新步骤、CDP 确认输入框为空/会话匹配/UI 空闲、$N \ge 0.50H$、$h_s \ge 0.7$、冷却满足且布防后未压缩、期望收益 $E > 0$ | Sidecar 派发纯 `/compact`（不追加续跑消息） |
 | **`turn_end`** | **应急（默认关闭，`triggers.turnEnd=false`）** | `Stop` (`terminationReason == "NO_TOOL_CALL"` 且 `fullyIdle == true`) | 仅当 S10 证实宿主会在 `PreInvocation` 之前自动压缩时启用；`Stop` 且 `NO_TOOL_CALL` 且 `fullyIdle`，$N \ge 0.95H$，CDP 确认输入框为空 | 写入队列 → CDP 派发纯 `/compact`（不追加续跑消息） |
 
 ### 5.2 续跑消息模板与单行化规范
@@ -629,8 +629,8 @@ agy-smart-compact/
 | :--- | :--- | :--- | :--- |
 | `mode` | `"auto"` | `AGY_SMART_COMPACT_MODE` | `"off" \| "observe" \| "auto"`；设为 `off` 即总开关关闭 |
 | `lang` | `"auto"` | `AGY_SMART_COMPACT_LANG` | `"zh" \| "en" \| "auto"` |
-| `triggers.idleEdge` | `true` | `AGY_SMART_COMPACT_IDLE_EDGE` | 是否启用 TTL 临界热压缩 `idle_edge`（需 $h_s$ 达标才生效） |
-| `triggers.preTurn` | `true` | — | 是否启用 `pre_turn` 主力兜底触发器 |
+| `triggers.idleEdge` | `false` | `AGY_SMART_COMPACT_IDLE_EDGE` | 是否启用 TTL 临界热压缩 `idle_edge`（默认关闭，见 D11 修订；开启后需 $h_s$ 达标才生效） |
+| `triggers.preTurn` | `true` | — | 是否启用 `pre_turn` 默认主力触发器 |
 | `triggers.midTask` | `true` | — | 是否启用 `mid_task` 安全网触发器 |
 | `triggers.turnEnd` | `false` | `AGY_SMART_COMPACT_TURN_END` | 是否启用 `turn_end` 应急模式（默认关闭） |
 | `idleEdge.marginSec` | `45` | — | `idle_edge` 相对 TTL 过期前的提前秒数 |
@@ -649,7 +649,7 @@ agy-smart-compact/
 | `maxRetries` | `1` | — | 派发或验收失败后的最大重试次数 |
 | `fallbackResume` | `true` | — | 被 `terminate` 中止后若 CDP 失败，是否启用 `agentapi` 兜底续跑 |
 | `profiles` | `{}` | — | 模型档案字段手动覆盖（窗口/TTL/折扣/价格比） |
-| `ttlDefaults` | `{"claude":300,"gemini":3600,"default":300}` | — | 未学习时按模型族使用的 TTL 默认值（learned 值优先） |
+| `ttlDefaults` | `{"claude":300,"gemini":900,"default":300}` | — | 未学习时按模型族使用的 TTL 默认值（learned 值优先，见 D13 修订） |
 | `anchor.enabled` | `false` | `AGY_SMART_COMPACT_ANCHOR` | 状态锚点开关（D8 待定，Phase 3 可选） |
 
 ---

@@ -218,8 +218,8 @@
 - **失败回退**：若命中率低于 0.7，则将 `triggers.idleEdge` 设为默认关闭；若并发提交竞态存在有害副作用，则增大 `marginSec` 或在压缩期间通过 CDP 输入锁/提示隔离。
 - **结论**：**已通过（`TTL > 900s`，满足 D11 `idle_edge` 启用条件，竞态顺序排队）**（测试模型为 UI「Gemini 4 Neon」`gemini-4-neon-medium`；用户指定 `neon-high`，因菜单中仅提供 Medium 档故按同一 `neon` 族处理，D13 按 `gemini` 族生效；另已确认模型选择器**按会话独立保存**）：
   - **竞态结果（`S6-B` / `705349aa`）**：在提交 `/compact` 后 2 秒再提交纯文本 `ping`（单次 `Enter` 即提交），宿主将其**顺序排队**在 `SYSTEM|CHECKPOINT`（`i=15`）之后处理（`i=16 USER_INPUT len=134` → `i=17 PLANNER_RESPONSE n=34,561`，较压缩前 `51,161` 下降 32.4%），支持「`/compact` 后紧接续跑消息」模式；之后因工具权限弹窗等待约 5.5 分钟后自行结束并恢复 `RUN_STATE_IDLE`。
-  - **TTL 边界实测（唯一前缀 Round 2）**：先撤回早先跨模型错配点后，Round 1（`138.9s–420.8s`）因共享 4 文档前缀相互续命而作废；Round 2 在首条消息开头注入唯一 `[run-nonce]` 消除跨会话共享后，覆盖 `181.2s / 256.2s / 331.2s / 420.9s / 600.9s / 900.6s` 共 6 个点（`ratio = 1.0164–1.0226`），**直到 `900.6s`（15 分钟）全部为热命中**：`convHit = 0.9158–0.9486`、`h_s = 0.9429–0.9487`，`TTL > 900s`（D13 保持 `gemini: 3600s` 并标为已复核）。
-  - **对 D11 与成本模型的影响**：**`gemini` 满足 D11 的 `idle_edge` 启用条件**（`convHit >= 0.7` 且远超门槛，D11/DESIGN 默认开关暂保持原样待用户决定）。**新发现**：Gemini 隐式前缀缓存跨会话共享（新会话首轮即命中约 `19k–21k` 系统前缀），成本模型中的 $h$ 与 $h_s$ 应扣除共享前缀，或接受其为常驻热部分。
+  - **TTL 边界实测（唯一前缀 Round 2）**：先撤回早先跨模型错配点后，Round 1（`138.9s–420.8s`）因共享 4 文档前缀相互续命而作废；Round 2 在首条消息开头注入唯一 `[run-nonce]` 消除跨会话共享后，覆盖 `181.2s / 256.2s / 331.2s / 420.9s / 600.9s / 900.6s` 共 6 个点（`ratio = 1.0164–1.0226`），**直到 `900.6s`（15 分钟）全部为热命中**：`convHit = 0.9158–0.9486`、`h_s = 0.9429–0.9487`，`TTL > 900s`。
+  - **策略修订结论（D11 / D13）**：结合 v2.37.0 实测报告（隐式缓存实际失效拐点约 19 分钟）与本轮 900s 全热结果，用户确认采纳方案 A——**D13 将 `gemini` 默认 TTL 设为保守值 `900s`**，**D11 将 `idle_edge` 改为默认关闭（保留为可选配置）**，生产策略回归 `pre_turn` 默认主力（15 分钟内天然热压缩）+ `mid_task` 安全网。**新发现**：Gemini 隐式前缀缓存跨会话共享（新会话首轮即命中约 `19k–21k` 系统前缀），成本模型中的 $h$ 与 $h_s$ 应扣除共享前缀，或接受其为常驻热部分。
 - **证据**：[s11-ttl.md](../spikes/results/s11-ttl.md)、[s11-ttl.mjs](../spikes/s11-ttl.mjs)、[s1-s6-cdp.md](../spikes/results/s1-s6-cdp.md) 第 5–6 节
 
 ---
@@ -234,8 +234,8 @@
 | S4 | 压缩特征、$h_s$ 与 `cache_write` 归属 | 离线已见 `SYSTEM|CHECKPOINT` 与 `cr=0`；实机已确认 `CHECKPOINT` 自带 token 且 `/compact` 展开为 429 字符（S7 手动压缩 0 次偏低） | 优先用 `SYSTEM|CHECKPOINT` 检测压缩并用其 `crTok/n` 观测 $h_s$；其余待会话 2 |
 | S5 | Sidecar 环境、共享目录与 `agentapi` 兜底 | 待执行（批次 B 会话 3） | 冻结状态目录路径与兜底续跑契约 |
 | S6 | 多窗口/后台会话路由与防误投 | **已通过**（`sidebar_click` 无焦点切入/切回、路由 mismatch 立即 `SAFETY ABORT`） | 冻结精确 `INPUT_SEL` + 双重路由校验 + `GetConversation.runState` 空闲门控 |
-| S7 | 历史扫描学习宿主阈值 $H$ | **已通过**（`neon=259k`, `hydrogen=509k`, `TTL≈3600s`, `p_c=0.82`；手动 0 次因 `/compact` 展开存在漏计） | TTL 必须按模型族学习，不能写死 300s；`idle_edge` 的 `fireAt` 对 gemini 约为 59 分钟后；$p_c=0.82$ 远高于 28% 盈亏平衡点，支持 `idle_edge`；claude 的 $H$/TTL 需在批次 B 或长期运行中学习（已采纳为 D13） |
+| S7 | 历史扫描学习宿主阈值 $H$ | **已通过**（`neon=259k`, `hydrogen=509k`, `TTL≈3600s`, `p_c=0.82`；手动 0 次因 `/compact` 展开存在漏计） | 确立各模型 $H$ 基线与 TTL 按模型族学习原则；`gemini` 离线 `3600s` 后经 S11 与 v2.37.0 ~19m 拐点复核，D13 采纳保守默认 `900s`、`idle_edge` 改为默认关闭 |
 | S8 | Windows Hook 延迟基准 | **已通过（D12 修订指标，内部 p95 < 13ms）** | 已采纳：G1 拆分、仅两 Hook、入口快速门控（D12） |
 | S9 | 后台任务与子代理状态判定 | **已通过**（已建立 `RUNNING`/`DONE`/`SYSTEM_MESSAGE` 规则） | 冻结 `mid_task` 活跃任务集合与保守兜底门控规则 |
 | S10 | 宿主自动压缩相对 `PreInvocation` 的时机 | 离线见 neon 92.9% 在用户输入后压缩；待实机（会话 2） | 若发生在 `PreInvocation` 前，需启用 `turn_end` 应急并评估下调 `mid_task` |
-| S11 | `idle_edge` 计时热压缩实测与竞态 | **已通过**（`gemini-4-neon` 唯一前缀 900s 内全热 `convHit ≥ 0.9158`、`TTL > 900s`、并发提交排队在 `CHECKPOINT` 后） | D13 维持 `gemini: 3600s`（已复核）；`gemini` 满足 D11 `idle_edge` 启用条件；成本模型需处理 ~20k 跨会话共享系统前缀 |
+| S11 | `idle_edge` 计时热压缩实测与竞态 | **已通过**（`gemini-4-neon` 唯一前缀 900s 内全热 `convHit ≥ 0.9158`、`TTL > 900s`、并发提交排队在 `CHECKPOINT` 后） | 已采纳方案 A：D13 `gemini` 默认 TTL 设为保守 `900s`，D11 `idle_edge` 改为默认关闭可选，`pre_turn` 回归默认主力；成本模型需处理 ~20k 跨会话共享系统前缀 |
