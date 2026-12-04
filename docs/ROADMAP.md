@@ -1,0 +1,136 @@
+# agy-smart-compact 实施路线图（Roadmap）
+
+> 预计核心 MVP（Phase 0–2）开发与验证工期合计约 **5.5 – 6.5 个工作日**（不含可选的 Phase 3 与 Phase 4；若包含全部前期对齐与缓冲，整体约 7–9 个工作日）。当前处于规划待审批状态，尚未进入 Phase 0。
+
+---
+
+## 阶段总览
+
+```mermaid
+flowchart LR
+    P0["Phase 0: 技术验证 Spike (~1.5d)"] --> G{"S1 CDP 通路通过?"}
+    G -- "是" --> P1["Phase 1: Core + pre_turn 全自动 (~2-3d)"]
+    G -- "否" --> R["退回重新规划"]
+    P1 --> P2["Phase 2: mid_task + 兜底续跑 + turn_end 应急 (~2d)"]
+    P2 --> P3["Phase 3 (可选): 锚点 / 状态 UI / ACP"]
+    P3 --> P4["Phase 4: 文档完善与打包发布"]
+```
+
+---
+
+## Phase 0：技术验证 Spike（约 1.5 天）
+
+**任务清单**
+
+- [ ] **S1**：生成测试快捷方式，验证 `--remote-debugging-port=9333`、窗口最小化/失焦状态 CDP 提交 `/compact` 与 transcript 骤降。
+- [ ] **S2**：实测 `PreInvocation` 返回 `terminationBehavior: "terminate"`（`invocationNum === 0` 与 `> 0`）与 `user_markdown` / `TERMINAL_CUSTOM_HOOK` 表现。
+- [ ] **S3**：验证 App 端 `/compact <message>` 语义、原文保留及单行化转义行为。
+- [ ] **S4**：采集压缩后 transcript 步骤形态、$h_s$、$S/N$、耗时与 `cache_write` 归属。
+- [ ] **S5**：核对 Sidecar 环境变量、共享数据目录及 `agentapi send-message` 普通文本唤醒能力。
+- [ ] **S6**：验证多窗口/后台会话下的 `conversationId` 识别、路由与零焦点抢占。
+- [ ] **S7**：沙箱外只读扫描历史 `transcript.jsonl`（约 829 个会话目录，仅提取数值），学习各模型宿主阈值 $H$。
+- [ ] **S8**：Windows 冷启动 Hook 100 次压测，确认延迟 p95 < 200ms。
+- [ ] **S9**：整理 `transcript.jsonl` 中后台任务与子代理活跃状态的判定规则。
+- [ ] **S10**：确认宿主自动压缩相对 `PreInvocation` 的发生时机。
+
+**交付物**
+
+- `spikes/` 一次性验证脚本
+- 更新完成的 `docs/SPIKES.md`（结论 + 证据 + 汇总表）
+- 初始 `learned/models.json` 基线（S7 产出）
+
+**验收标准**
+
+- S1–S10 全部有明确「通过 / 失败回退」书面结论；
+- S1 必须通过方可进入 Phase 1；S8 p95 < 200ms。
+
+---
+
+## Phase 1：Core 内核 + `pre_turn` 全自动（约 2–3 天）
+
+**任务清单**
+
+- [ ] 创建插件清单与生命周期配置：`package.json`、`plugin.json`、`hooks.json`、`profiles/models.json`、`profiles/ui-selectors.json`。
+- [ ] 实现 `core/` 基础模块：`transcript-reader`、`telemetry`、`model-profiles`、`cost-model`、`task-forecast`、`policy`、`message-builder`、`queue`、`state-store`、`config`、`cdp-client`、`i18n`。
+- [ ] 实现 Hook 层：`hooks/_run.mjs`、`session-start.mjs`、`pre-invocation.mjs`（先开启 `observe` 与 `pre_turn`）与 `stop.mjs`（仅负责状态同步与压缩检测）。
+- [ ] 实现 Sidecar：`sidecars/actuator/sidecar.json` 与 `actuator.mjs`（消费队列、CDP 校验与提交、180s 骤降验收、互斥锁）。
+- [ ] 实现工具脚本：`scripts/link-dev.mjs`、`scripts/create-shortcut.mjs`、`scripts/replay.mjs`。
+- [ ] 编写 `node:test` 单元测试与假 CDP WebSocket 集成测试。
+
+**交付物**
+
+- 可挂载运行的 `agy-smart-compact` 插件（支持 `observe` 与 `pre_turn` 全自动压缩）
+- 完整的单元测试与回放工具
+
+**验收标准**
+
+1. `node --test` 全部用例通过；
+2. 使用 `scripts/replay.mjs` 回放至少 5 份真实 `transcript.jsonl`，输出的逐轮 `N / h / idle / B / trigger` 决策时间线符合成本模型预期，且无错误误判；
+3. 实机 `pre_turn` 自动压缩并续跑原请求 10 次，成功完成压缩至少 **9 次**，误投其他会话 **0 次**，在工具循环中触发 **0 次**；
+4. Windows 实测 Hook 延迟 p95 < 200ms。
+
+---
+
+## Phase 2：`mid_task` + `agentapi` 兜底续跑 + `turn_end` 应急模式（约 2 天）
+
+**任务清单**
+
+- [ ] 在 `hooks/pre-invocation.mjs` 中完善并启用 `mid_task`（0.85H + S9 活跃任务门控）。
+- [ ] 完善 `actuator.mjs` 的暂停态接管、单行续跑消息派发、失败重试与 `agentapi send-message` 普通文本兜底逻辑。
+- [ ] 根据 S10 结论在 `hooks/stop.mjs` 中实现 `turn_end` 应急模式（$N \ge 0.95H$，默认关闭）。
+- [ ] 补齐 `mid_task` / `turn_end` 状态机分支与异常恢复单元测试。
+
+**交付物**
+
+- 完整的全自动多触发器 MVP 插件（`pre_turn` 主力 + `mid_task` 安全网 + `turn_end` 应急）
+
+**验收标准**
+
+1. `mid_task` 在存在活跃后台命令或子代理时 0 次误触发；在安全边界触发后能够无缝从中断处续跑；
+2. 人为注入 CDP 端口不可达/选择器失配故障，验证 `agentapi` 兜底续跑成功率 **100%**，会话不卡死；
+3. `triggers.turnEnd=false` 时 `Stop` 不产生任何压缩请求；开启应急模式时仅在 $N \ge 0.95H$ 且输入框为空时触发；
+4. 实机压测误投其他会话 0 次。
+
+---
+
+## Phase 3：可选增强（MVP 之后，按需排期）
+
+- [ ] **状态锚点（D8）**：评估前两阶段实际压缩质量后，决定是否增加持久锚点文件与压缩后一次性 `systemMessage` 注入。
+- [ ] **状态界面**：基于独立 Shadow DOM 或 Sidecar 页面展示实时 $N$、$h$、$H$ 进度条与压缩历史，与 `agy-capsule` 隔离共存。
+- [ ] **多宿主驱动扩展**：实现 `acp` 驱动以支持 Antigravity CLI。
+- [ ] **在线校准持久化**：根据运行期实测持续更新 `learned/models.json` 中的 $H$、$h_s$ 与 $S/N$。
+
+---
+
+## Phase 4：文档完善与发布
+
+- [ ] 补全中英文 `README.md` / `README.zh-CN.md` 使用与排障指南。
+- [ ] 清理临时调试脚本，输出版本发布清单与权限审查说明。
+- [ ] 按 Antigravity 插件规范完成打包与分发验证。
+
+---
+
+## 测试策略
+
+| 测试层级 | 覆盖范围 | 工具 / 方式 |
+| :--- | :--- | :--- |
+| 单元测试 | `cost-model`、`policy` 状态机、`task-forecast` 表驱动测试；`transcript-reader` 半行/坏行容错；`message-builder` 单行化与截断快照；`queue` / `state-store` 并发锁 | `node --test` |
+| 离线回放 | 对真实历史 `transcript.jsonl` 逐行回放，校验阈值比例、冷却时间与触发点位置 | `node scripts/replay.mjs` |
+| 集成测试 | 启动本地 Mock CDP HTTP + WebSocket Server，模拟 `/json/list`、输入框非空、会话不匹配、提交超时与 `agentapi` 兜底分支 | `node --test` |
+| 实机端到端 | 在带调试端口的 Antigravity 桌面端最小化/失焦、多窗口切换、长指令/短指令下验证全链路 | 人工 E2E 验收清单 |
+
+---
+
+## 风险登记表
+
+| 风险 | 概率 | 影响 | 缓解措施 |
+| :--- | :--- | :--- | :--- |
+| CDP 调试端口暴露给本机同用户其他进程 | 中 | 高 | 仅绑定 `127.0.0.1`、端口可配置、在文档与快捷方式创建前显式告知用户风险、支持 `--remove` 随时移除 |
+| App 版本升级导致 `ui-selectors.json` 失效 | 中 | 中 | 选择器按版本隔离；校验失败即安全退出并触发重试/兜底续跑，绝不盲目点击 |
+| 用户已正常启动 Antigravity，再用专用快捷方式启动被单实例忽略 | 高 | 中 | 文档与自检脚本明确检测调试端口是否真实打开，提示完全退出宿主后再通过专用快捷方式重启 |
+| 续跑消息过长或含换行导致提前提交或截断 | 中 | 中 | `message-builder` 统一单行化（换行替换为 ` ⏎ `），超 3000 字符降级为摘要引用 |
+| 后台或并行多窗口场景下误投其他会话 | 低 | 高 | 派发前强校验 `currentCid === req.cid` 且输入框为空；不满足即跳过或延迟 |
+| Hook 冷启动过慢拖累工具循环 | 低 | 中 | 零运行时依赖、尾部有界读取、1.5s 软超时保护与 Phase 0 S8 基准卡点 |
+| 宿主阈值 $H$ 估计偏高导致来不及抢跑 | 中 | 中 | S7 从大样本实测学习，`mid_task` 设 `0.85H` 安全裕度，且允许用户按模型覆盖 |
+| 宿主在 `PreInvocation` 之前自动压缩导致 `pre_turn` 抢跑失败 | 中 | 中 | S10 验证时序；必要时启用 `turn_end` 应急模式并下调 `mid_task` 门槛 |
+| `transcript.jsonl` 字段随宿主更新发生变化 | 中 | 中 | 字段探测与版本兼容解析，解析异常时静默降级输出 `{}` |

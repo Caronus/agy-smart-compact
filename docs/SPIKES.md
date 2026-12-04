@@ -1,0 +1,192 @@
+# Phase 0 技术验证清单（Spikes S1–S10）
+
+> 目标：在编写正式插件代码之前，用最小一次性验证脚本逐项核实桌面端机制与边界条件。所有结果最终回填至本文档及 `docs/DESIGN.md`，据此冻结 Phase 1–3 的接口契约。
+
+---
+
+## S1：CDP 可用性与最小化/失焦静默派发 `/compact`
+
+- **问题**：带 `--remote-debugging-port=9333` 启动 Antigravity 桌面端后，能否通过 `http://127.0.0.1:9333/json/list` 发现主窗口渲染进程，并在窗口**失焦且最小化**状态下通过 CDP 写入并提交 `/compact`，使目标会话完成压缩？
+- **前置条件**：
+  - 用户退出当前全部 Antigravity 进程（单实例应用会忽略后启动实例的参数）；
+  - 使用测试快捷方式（仅 `--remote-debugging-port=9333`）启动；
+  - 准备一个非重要测试会话。
+- **步骤**：
+  1. 请求 `http://127.0.0.1:9333/json/list`，记录 `type === "page"` 的目标 `title`、`url` 与 `webSocketDebuggerUrl`；确认主 exe 路径（是否位于 `%LOCALAPPDATA%\Programs\Antigravity\Antigravity.exe`）。
+  2. 通过 Node 内置 `WebSocket` 连接目标，用 `Runtime.evaluate` 定位对话输入框 DOM 元素与提交触发方式（回车或发送按钮）。
+  3. 将 Antigravity 窗口最小化并切到其他应用，使窗口完全失焦。
+  4. 执行聚焦输入框 → `Input.insertText` 写入 `/compact` → 派发提交事件。
+  5. 检查对应会话的 `transcript.jsonl` 是否产生压缩步骤或上下文骤降。
+- **通过标准**：
+  - 成功连接 `127.0.0.1:9333` 并唯一定位主聊天页面；
+  - 在最小化、失焦状态下完成提交且未抢占系统焦点；
+  - transcript 中可观测到压缩生效。
+- **失败回退**：S1 为核心前置条件；若桌面端明确禁用或拦截调试端口，项目阻塞，需退回重新规划。
+- **结论**：待填
+- **证据**：待填
+
+---
+
+## S2：`PreInvocation` `terminate` 行为与提示共存性
+
+- **问题**：在 `PreInvocation`（分别测试 `invocationNum === 0` 与 `invocationNum > 0` 两种场景）返回 `"terminationBehavior": "terminate"` 时，agent 循环能否干净结束？`Stop` hook 收到的 `terminationReason` 是否为 `"TERMINAL_CUSTOM_HOOK"`？UI 中 `metadata.user_markdown` 提示能否单独与 `terminate` 共存，还是必须附带 `errorMessage`？
+- **前置条件**：在独立测试配置中挂载最小 `PreInvocation` 与 `Stop` 记录脚本（只打印 stdin 载荷并按场景返回固定 JSON）。
+- **步骤**：
+  1. 场景 A（`invocationNum === 0`）：仅返回 `injectSteps: [{ systemMessage: { systemMessage: "", metadata: { user_markdown: "⏸ 测试提示" } } }]` + `terminationBehavior: "terminate"`。
+  2. 场景 B（`invocationNum === 0`）：额外携带 `errorMessage`，对比 UI 展示与错误态（是否出现红色报错样式或影响后续输入）。
+  3. 场景 C（`invocationNum > 0`）：在一次工具调用返回后触发 `terminate`。
+  4. 检查三种场景下 `Stop` hook 的 `terminationReason`、`fullyIdle` 及 UI 对话框是否可继续接收新消息。
+- **通过标准**：
+  - 两种 `invocationNum` 场景下循环均立即停止且未触发模型调用；
+  - `Stop` 收到明确可识别的终止原因（预期 `TERMINAL_CUSTOM_HOOK`）；
+  - 会话不处于锁死状态，后续仍能接收 `/compact`。
+- **失败回退**：若单独 `user_markdown` + `terminate` 不显示提示，则改用可接受的 `errorMessage` 文案，或调整提示注入时机。
+- **结论**：待填
+- **证据**：待填
+
+---
+
+## S3：App 端 `/compact <message>` 语义验证
+
+- **问题**：Antigravity 桌面端收到 `/compact <续跑消息>` 时，是否与 CLI 文档一致（先对历史摘要压缩，再保留 `<message>` 原文并立即触发新一轮模型调用回答该消息）？多行文本在输入框中是否会提前触发提交？
+- **前置条件**：测试会话已有若干轮对话记录。
+- **步骤**：
+  1. 在测试会话中手动发送单行 `/compact 请忽略前文细节，只回复 OK 并列出当前阶段`。
+  2. 观察 UI 是否自动继续生成回复，还是仅停在压缩完成状态。
+  3. 检查 `transcript.jsonl` 新写入的步骤结构，确认 `<message>` 原文是否保留在压缩边界之后。
+  4. 验证含 `\n` 的多行文本写入输入框时的行为，确定单行转义符（如 ` ⏎ `）是否安全。
+- **通过标准**：
+  - 压缩完成后自动继续执行并回答 `<message>`；
+  - 单行化后的续跑指令在压缩后完整保留。
+- **失败回退**：若 App 端不支持带参 `/compact <message>` 续跑，则改为两步法：先发纯 `/compact`，待检测到压缩完成后再由 Sidecar 发送续跑消息。
+- **结论**：待填
+- **证据**：待填
+
+---
+
+## S4：压缩在 Transcript 中的特征、$h_s$ 与缓存写入计费
+
+- **问题**：一次压缩完成后，`transcript.jsonl` 会新增哪些步骤类型？压缩请求本身（或紧随其后的首轮请求）记录的 `cache_read_tokens` 是多少（用于校准 $h_s$）？压缩耗时分布如何？Claude 模型的缓存写入 Token 是否计入 `input_tokens`？
+- **前置条件**：在包含 ≥50k 上下文的测试会话中分别执行手动 `/compact` 与 `/compact <message>`。
+- **步骤**：
+  1. 对比压缩前后 `transcript.jsonl` 新增的原始 JSON 行（保留字段名与数值，不保存敏感文本）。
+  2. 计算压缩前上下文 $N_{pre}$、压缩后首轮上下文 $N_{post}$（估算 $S/N$）、压缩步骤耗时与 `cache_read_tokens / N_{pre}`（即 $h_s$）。
+  3. 观察首轮冷启动与次轮缓存命中时 `input_tokens` 变化，判断 `cache_write` 归属。
+- **通过标准**：
+  - 明确可靠检测「压缩已发生」的字段或数值骤降阈值（如 $N_t < 0.6 N_{t-1}$ 且模型未切换）；
+  - 得到至少 1 组 $h_s$、$S/N$ 与耗时的实测基线。
+- **失败回退**：若无法从 transcript 直接读取压缩请求自身的 `h_s`，则成本模型保守按 `h_s = 0` 运行，通过紧随压缩后一轮的数据估算 `S`。
+- **结论**：待填
+- **证据**：待填
+
+---
+
+## S5：Sidecar 环境、共享数据目录与 `agentapi` 兜底续跑
+
+- **问题**：插件内 Sidecar 进程实际拿到的环境变量有哪些（`ANTIGRAVITY_EXECUTABLE_DATA_DIR`、`PLUGIN_DATA`、PATH 中 `agentapi` 等）？Hooks 与 Sidecar 能否稳定读写同一个共享状态目录？`agentapi send-message <cid> "继续执行"` 发送普通文本能否唤醒刚被 `terminate` 停住的会话？
+- **前置条件**：在 `~/.gemini/config/config.json` 临时启用一个最小测试 Sidecar。
+- **步骤**：
+  1. 让测试 Hook 与测试 Sidecar 各自打印 `process.env` 中的路径变量（脱敏，仅键名与路径结构）。
+  2. 验证 Hook 所见的 `PLUGIN_DATA` 与 Sidecar 所见的环境变量是否指向同一路径（或确定统一回退路径 `%USERPROFILE%\.gemini\antigravity\plugin_data\agy-smart-compact\`）。
+  3. 在测试会话被 S2 的 `terminate` 暂停后，从 Sidecar 调用 `agentapi send-message <cid> "请继续执行刚才被暂停的任务"`，观察会话是否恢复运行。
+- **通过标准**：
+  - 确定 Hook 与 Sidecar 共享读写无权限冲突的目录；
+  - `agentapi send-message` 能可靠唤醒会话并触发下一轮。
+- **失败回退**：若 Hook 与 Sidecar 环境变量路径不一致，统一约定使用 `%USERPROFILE%\.gemini\antigravity\plugin_data\agy-smart-compact\`。
+- **结论**：待填
+- **证据**：待填
+
+---
+
+## S6：多会话/后台会话路由与焦点保护
+
+- **问题**：当目标会话不在当前前台显示、或者用户同时打开多个 Antigravity 窗口时，CDP 如何识别每个窗口/标签正在展示的 `conversationId`，并在不抢占系统窗口焦点的前提下将 `/compact` 精准投递到目标会话？
+- **前置条件**：S1 通过；同时打开至少 2 个对话（测试会话 A 置于后台，当前停留在会话 B）。
+- **步骤**：
+  1. 通过 CDP 检查前端路由 URL、DOM 属性或前端状态中是否包含当前会话 UUID（`conversationId`）。
+  2. 测试是否可以通过前端内部路由切换或按窗口匹配到会话 A 而不触发操作系统级窗口激活。
+  3. 验证若用户正在另一个应用（如浏览器/编辑器）打字，CDP 操作是否会盗走焦点或导致用户输入串位。
+- **通过标准**：
+  - 100% 校验「目标 DOM 对应会话 == `cid`」后才提交，绝不误投到会话 B；
+  - 若目标会话当前不可达或无法安全切入，能明确判定并退回等待/兜底。
+- **失败回退**：仅当目标会话正好处于某个 CDP page 的当前视图且输入框为空时才允许 CDP 派发，后台会话暂不强行切换路由，改为排队等待或走提示。
+- **结论**：待填
+- **证据**：待填
+
+---
+
+## S7：历史 Transcript 扫描学习宿主阈值 $H$（已获用户授权）
+
+- **问题**：桌面端各个常用模型（Claude Opus/Sonnet、Gemini 4/3 等）实际的宿主自动压缩阈值 $H$、缓存空闲 TTL、压缩后体量比例 $S/N$ 分别是多少？
+- **前置条件**：已获用户授权（D6），在沙箱外以**只读**方式扫描 `~/.gemini/antigravity/brain/*/.system_generated/logs/transcript.jsonl`，严禁读取或记录消息正文。
+- **步骤**：
+  1. 编写一次性只读扫描脚本，按模型分组统计相邻步骤上下文骤降事件（排除模型切换与显式 `/compact` 后，记录骤降前最大值 $N_{pre}$ 与骤降后 $N_{post}$）。
+  2. 同时统计相邻步骤时间间隔与命中率跳水点，校验各模型经验 TTL。
+  3. 汇总生成 `learned/models.json` 初始基线（中位数、P25/P75、样本数）。
+- **通过标准**：
+  - 为本机常用模型输出可信的 $H$ 估计值及样本量；
+  - 产出脱敏统计汇总表，无任何对话文本留存。
+- **失败回退**：样本不足的模型使用 `profiles/models.json` 中的保守默认值。
+- **结论**：待填
+- **证据**：待填
+
+---
+
+## S8：Windows 下 Hook 冷启动与执行延迟基准
+
+- **问题**：在 Windows 环境下通过 `cmd /c node hooks/...` 同步执行 Hook（含增量尾部读取最大 256KB transcript + 状态读写），其延迟 p50 / p95 是否满足 `< 200ms` 目标？
+- **前置条件**：Node v24.22.3，测试目标为本会话或更大体积（>1MB）的 `transcript.jsonl`。
+- **步骤**：
+  1. 连续冷启动执行最小 Hook 脚本（含尾部 `fs.read` + `JSON.parse` + 原子写状态）100 次。
+  2. 统计总耗时、p50、p95、p99。
+- **通过标准**：p95 < 200ms。
+- **失败回退**：减少模块拆分与启动期动态 `import`，使用单文件打包或按需跳过非关键步骤的 `Stop` 检查。
+- **结论**：待填
+- **证据**：待填
+
+---
+
+## S9：后台任务与子代理运行状态判定规则
+
+- **问题**：在 `mid_task`（轮内 `PreInvocation`，`invocationNum > 0`）触发前，仅靠 `transcript.jsonl` 与 Hook 载荷能否准确判断当前是否仍有运行中的后台命令或子代理？
+- **前置条件**：构造或抽取含 `run_command` 后台任务、`invoke_subagent`、`schedule` 的真实 `transcript.jsonl` 样本。
+- **步骤**：
+  1. 检查 `transcript.jsonl` 中 `tool_calls`、后台任务启动与结束/唤醒步骤的特征字段。
+  2. 检查 Hook 载荷中是否存在可用的运行状态字段（或能否与 `Stop` 时的 `fullyIdle` 联合追踪）。
+  3. 归纳「绝对安全（无活跃后台任务/子代理）」的判定条件，无法确定时默认保守不触发 `mid_task`。
+- **通过标准**：给出明确、无歧义的判定规则与边界用例集。
+- **失败回退**：保守策略：只要本轮曾调用过异步/子代理工具且未观测到明确结束标记，就禁止 `mid_task` 中断，等待到 `Stop(fullyIdle=true)` 再压缩。
+- **结论**：待填
+- **证据**：待填
+
+---
+
+## S10：宿主自动压缩相对 `PreInvocation` 的发生时机
+
+- **问题**：宿主自动压缩究竟发生在上一轮结束后、下一轮 `PreInvocation` 之前，还是在 `PreInvocation` 之后构造模型请求时？若发生在 `PreInvocation` 之前，`pre_turn` 将无法抢跑。
+- **前置条件**：使用 S7 定位到的接近宿主阈值的会话样本，或在测试会话中将上下文推至接近 $H$。
+- **步骤**：
+  1. 挂载同时记录 `PreInvocation`（`invocationNum`、`initialNumSteps`、读取 `transcript.jsonl` 尾部最新 $N$）与 `Stop` 的测试 Hook。
+  2. 让上下文越过 $H$ 后结束当前回合，再发送一条新的用户消息。
+  3. 对比 `PreInvocation` 读到的 $N$、随后实际模型步骤的 $N$，以及宿主自动压缩步骤出现的时间戳与位置。
+- **通过标准**：明确给出宿主自动压缩与 `PreInvocation` 的先后时序及实测证据。
+- **失败回退 / 影响**：若宿主压缩发生在 `PreInvocation` 之前，则启用 `turn_end` 应急模式（$N \ge 0.95H$）并视情况适当下调 `mid_task` 门槛；若发生在 `PreInvocation` 之后，则 `turn_end` 保持默认关闭。
+- **结论**：待填
+- **证据**：待填
+
+---
+
+## Spike 结论汇总表
+
+| ID | 验证主题 | 结论 | 对设计的影响 |
+| :- | :--- | :--- | :--- |
+| S1 | CDP 连接与最小化/失焦派发 `/compact` | 待填 | 决定全自动主通道是否可行 |
+| S2 | `PreInvocation` `terminate` 与 `user_markdown` | 待填 | 冻结 `pre_turn`/`mid_task` Hook 返回结构 |
+| S3 | App 端 `/compact <message>` 语义与单行化 | 待填 | 冻结续跑消息格式与单/两步派发流程 |
+| S4 | 压缩特征、$h_s$ 与 `cache_write` 归属 | 待填 | 冻结骤降检测阈值与成本模型参数 |
+| S5 | Sidecar 环境、共享目录与 `agentapi` 兜底 | 待填 | 冻结状态目录路径与兜底续跑契约 |
+| S6 | 多窗口/后台会话路由与防误投 | 待填 | 冻结 CDP 目标匹配与安全门控 |
+| S7 | 历史扫描学习宿主阈值 $H$ | 待填 | 填充 `profiles/models.json` 默认阈值 |
+| S8 | Windows Hook 延迟基准 | 待填 | 确定代码打包与读取上限参数 |
+| S9 | 后台任务与子代理状态判定 | 待填 | 冻结 `mid_task` 安全门控规则 |
+| S10 | 宿主自动压缩相对 `PreInvocation` 的时机 | 待填 | 决定 `turn_end` 应急模式是否启用 |
