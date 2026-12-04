@@ -1,0 +1,16 @@
+{
+  "gemini-4-hydrogen-high": {
+    "hostThreshold": 509428,
+    "samples": 8,
+    "ttlSec": 3600,
+    "postCompactRatio": 0.0459,
+    "hs": null
+  },
+  "gemini-4-neon-high": {
+    "hostThreshold": 258585,
+    "samples": 42,
+    "ttlSec": 3600,
+    "postCompactRatio": 0.1081,
+    "hs": null
+  }
+}

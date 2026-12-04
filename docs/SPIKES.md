@@ -22,7 +22,7 @@
   - 在最小化、失焦状态下完成提交且未抢占系统焦点；
   - transcript 中可观测到压缩生效。
 - **失败回退**：S1 为核心前置条件；若桌面端明确禁用或拦截调试端口，项目阻塞，需退回重新规划。
-- **结论**：待填
+- **结论**：待执行（批次 B，见 `spikes/RUNBOOK.md`）
 - **证据**：待填
 
 ---
@@ -41,7 +41,7 @@
   - `Stop` 收到明确可识别的终止原因（预期 `TERMINAL_CUSTOM_HOOK`）；
   - 会话不处于锁死状态，后续仍能接收 `/compact`。
 - **失败回退**：若单独 `user_markdown` + `terminate` 不显示提示，则改用可接受的 `errorMessage` 文案，或调整提示注入时机。
-- **结论**：待填
+- **结论**：待执行（批次 B，见 `spikes/RUNBOOK.md`）
 - **证据**：待填
 
 ---
@@ -59,7 +59,7 @@
   - 压缩完成后自动继续执行并回答 `<message>`；
   - 单行化后的续跑指令在压缩后完整保留。
 - **失败回退**：若 App 端不支持带参 `/compact <message>` 续跑，则改为两步法：先发纯 `/compact`，待检测到压缩完成后再由 Sidecar 发送续跑消息。
-- **结论**：待填
+- **结论**：待执行（批次 B，见 `spikes/RUNBOOK.md`）
 - **证据**：待填
 
 ---
@@ -76,8 +76,11 @@
   - 明确可靠检测「压缩已发生」的字段或数值骤降阈值（如 $N_t < 0.6 N_{t-1}$ 且模型未切换）；
   - 得到至少 1 组 $h_s$、$S/N$ 与耗时的实测基线；**$h_s$ 是 `idle_edge` 的决定性判据（$\ge 0.7$ 才启用）**。
 - **失败回退**：若无法从 transcript 直接读取压缩请求自身的 `h_s`，则成本模型保守按 `h_s = 0` 运行，通过紧随压缩后一轮的数据估算 `S`。
-- **结论**：待填
-- **证据**：待填
+- **离线证据（S7 历史扫描）**：
+  - 发现显式压缩标记步骤 `SYSTEM|CHECKPOINT`（全历史 54 次），在全部 50 次自动骤降事件中稳定出现，可作为比单纯 `N` 骤降更可靠的压缩检测信号；
+  - 骤降后首步 `cr_cur / N_cur` 中位数为 `0`（压缩后前缀未命中缓存，符合预期）；$h_s$ 与 `cache_write` 归属仍需实机测量。
+- **结论**：待实机确认（批次 B，见 `spikes/RUNBOOK.md`）
+- **证据**：[s7-summary.md](../spikes/results/s7-summary.md)（离线部分）
 
 ---
 
@@ -93,7 +96,7 @@
   - 确定 Hook 与 Sidecar 共享读写无权限冲突的目录；
   - `agentapi send-message` 能可靠唤醒会话并触发下一轮。
 - **失败回退**：若 Hook 与 Sidecar 环境变量路径不一致，统一约定使用 `%USERPROFILE%\.gemini\antigravity\plugin_data\agy-smart-compact\`。
-- **结论**：待填
+- **结论**：待执行（批次 B，见 `spikes/RUNBOOK.md`）
 - **证据**：待填
 
 ---
@@ -110,7 +113,7 @@
   - 100% 校验「目标 DOM 对应会话 == `cid`」后才提交，绝不误投到会话 B；
   - 若目标会话当前不可达或无法安全切入，能明确判定并退回等待/兜底。
 - **失败回退**：仅当目标会话正好处于某个 CDP page 的当前视图且输入框为空时才允许 CDP 派发，后台会话暂不强行切换路由，改为排队等待或走提示。
-- **结论**：待填
+- **结论**：待执行（批次 B，见 `spikes/RUNBOOK.md`）
 - **证据**：待填
 
 ---
@@ -128,8 +131,14 @@
   - 为本机常用模型输出可信的 $H$ 估计值及样本量；
   - 产出脱敏统计汇总表，无任何对话文本留存。
 - **失败回退**：样本不足的模型使用 `profiles/models.json` 中的保守默认值。
-- **结论**：待填
-- **证据**：待填
+- **结论**：已完成历史只读扫描（831 个目录 / 824 份 `transcript.jsonl` / 35,922 步，JSON 解析错误 0；顶层显式会话 344 个，疑似子代理会话 480 个；自动骤降 50 次，手动 `/compact` 0 次）：
+  - **宿主阈值 $H$ 估计**：
+    - `gemini-4-neon-high`：中位数 **258,585**（P25 198,564 / P75 355,269 / Max 511,373，压缩比中位数 `0.1081`，n=42）；
+    - `gemini-4-hydrogen-high`：中位数 **509,428**（P25 502,280 / P75 511,470 / Max 515,195，压缩比中位数 `0.0459`，n=8）；
+    - `claude` 族：未观测到自动骤降样本（最大 $N = 420,799$），继续沿用档案默认值。
+  - **TTL 实测**：`gemini` 族在 `900–3600s` 桶的 `retained` 中位数仍为 `0.9892`，直到 `>3600s` 才跌落至 `0`——**实测 TTL ≈ 3600s，远大于默认 300s**；`claude` 族样本不足（`400–900s` 仅 2 样本）。
+  - **TTL 后继续概率 $p_c$**：高上下文回合（$N \ge 0.5H$）**0.8182**（`continued=27` / `notContinued=6` / 有效样本 n=33，返回间隔中位数 298.63 分）；全回合无 $N$ 门槛 `0.139`（n=295）。
+- **证据**：[s7-summary.md](../spikes/results/s7-summary.md)、[learned-models.draft.json](../spikes/results/learned-models.draft.json)、[behavior.draft.json](../spikes/results/behavior.draft.json)
 
 ---
 
@@ -142,8 +151,11 @@
   2. 统计总耗时、p50、p95、p99。
 - **通过标准**：p95 < 200ms。
 - **失败回退**：减少模块拆分与启动期动态 `import`，使用单文件打包或按需跳过非关键步骤的 `Stop` 检查。
-- **结论**：待填
-- **证据**：待填
+- **结论**：**记为风险（端到端 p95 > 400ms，受 Windows Node 冷启动基线限制，不退回架构）**。连续 100 次冷启动实测：
+  - **内部耗时极低**：Hook 脚本本身内部耗时在宿主环境下 P50 `4.58–6.64 ms` / P95 **`7.69–12.34 ms`**（沙箱环境下 P50 `5.67–7.76 ms` / P95 `10.27–15.81 ms`）；
+  - **端到端主要来自冷启动派生开销**：宿主空进程 `cmd /c node -e` 基线已达 P50 `372.14 ms` / P95 `464.30 ms`；直接 `node` 真实样本（522KB）P50 `238.95 ms` / P95 `371.32 ms`；`cmd /c node` 真实样本 P50 `274.51 ms` / P95 `468.55 ms`（合成 2.04MB P95 `842.92 ms`）。沙箱内测得端到端 P95 为 `512.92–640.64 ms`（受沙箱进程派生开销抬高）。
+  - **建议（待用户确认是否修订 `DESIGN.md` G1）**：将 G1 指标拆分为「Hook 内部耗时 p95 < 50ms」+「端到端以宿主 Node 冷启动为下限」。Phase 1 缓解措施：仅注册 `PreInvocation` 与 `Stop`、入口先以 state 文件与 transcript 的 `mtime/size` 快速门控（不满足直接输出 `{}`）、避免启动期动态 `import`。
+- **证据**：[s8-latency-host.md](../spikes/results/s8-latency-host.md)、[s8-latency-sandbox.md](../spikes/results/s8-latency-sandbox.md)
 
 ---
 
@@ -157,8 +169,13 @@
   3. 归纳「绝对安全（无活跃后台任务/子代理）」的判定条件，无法确定时默认保守不触发 `mid_task`。
 - **通过标准**：给出明确、无歧义的判定规则与边界用例集。
 - **失败回退**：保守策略：只要本轮曾调用过异步/子代理工具且未观测到明确结束标记，就禁止 `mid_task` 中断，等待到 `Stop(fullyIdle=true)` 再压缩。
-- **结论**：待填
-- **证据**：待填
+- **结论**：已通过本会话实测样本与全历史工具频次确立判定规则（模板已脱敏去除 ID）：
+  - **后台 `run_command` / `schedule`**：工具结果为 `MODEL|GENERIC|RUNNING`，内容以 `Tool is running as a background task with task id: <cid>/task-<N>` 开头（`schedule` 的 Task Description 为 `Timer: <N>s, Prompt: ...`）；该步骤后续 `status` 保持为 `RUNNING` 不会更新。
+  - **完成通知**：`SYSTEM|SYSTEM_MESSAGE` 内容含 `[Message] ... sender=<cid>/task-<N> ...`；`run_command` 的 `content` 为 `Task id "<cid>/task-<N>" finished with result...`，`schedule` 定时器的 `content` 为其 `Prompt`。
+  - **子代理**：`invoke_subagent` 结果为 `MODEL|GENERIC|DONE`，内容含 `Created the following subagent:` 与 `conversationId`；回报通知为 `SYSTEM|SYSTEM_MESSAGE` 中 `sender=<子代理cid>`。
+  - **服务重启清零**：`[Notice] All your subagents and background tasks have been stopped due to server restart` 表示所有异步工作已清零。
+  - **判定规则**：维护「未关闭 `task-id` 集合」与「未回报子代理集合」，任一非空即禁止 `mid_task`。子代理回报后，若后续再次出现发往该子代理的 `send_message` 调用，则重新视为活跃。遇到无法解析的步骤或未知异步工具（如 `run_workflow`、`swarm`）时保守禁止 `mid_task`。
+- **证据**：[s9-structure.mjs](../spikes/s9-structure.mjs) 与 [s7-summary.md](../spikes/results/s7-summary.md) 第 6 节全历史工具频次（脱敏样本位于被 gitignore 的 `spikes/output/s9/samples.txt`）
 
 ---
 
@@ -172,8 +189,12 @@
   3. 对比 `PreInvocation` 读到的 $N$、随后实际模型步骤的 $N$，以及宿主自动压缩步骤出现的时间戳与位置。
 - **通过标准**：明确给出宿主自动压缩与 `PreInvocation` 的先后时序及实测证据。
 - **失败回退 / 影响**：若宿主压缩发生在 `PreInvocation` 之前，则启用 `turn_end` 应急模式（$N \ge 0.95H$）并视情况适当下调 `mid_task` 门槛；若发生在 `PreInvocation` 之后，则 `turn_end` 保持默认关闭。
-- **结论**：待填
-- **证据**：待填
+- **离线证据（S7 历史扫描）**：
+  - `gemini-4-neon-high` 的 42 次自动骤降中 **92.86%**（全样本 78%）发生在用户输入之后，典型模式为 `USER_EXPLICIT|USER_INPUT -> SYSTEM|CHECKPOINT -> USER_EXPLICIT|USER_INPUT`（或伴随 `SYSTEM_SDK|SYSTEM_MESSAGE`），表明宿主多在**回合开始阶段**触发压缩；
+  - `gemini-4-hydrogen-high` 的 8 次自动骤降则全部发生在轮内工具循环中（`userInputBetweenRatio = 0`，模式为 `MODEL|GENERIC ... -> SYSTEM|CHECKPOINT`）；
+  - 压缩相对 `PreInvocation` 的先后时序仍需批次 B 实机确认。
+- **结论**：待实机确认（批次 B，见 `spikes/RUNBOOK.md`）
+- **证据**：[s7-summary.md](../spikes/results/s7-summary.md)（离线部分）
 
 ---
 
@@ -187,7 +208,7 @@
   3. 在压缩进行期间向输入框提交一条测试消息，观察宿主行为（排队等待、报错还是中止压缩）。
 - **通过标准**：$\text{TTL} - 45\text{s}$ 时刻的压缩缓存命中率 $\ge 0.7$，且并发提交竞态行为明确。
 - **失败回退**：若命中率低于 0.7，则将 `triggers.idleEdge` 设为默认关闭；若并发提交竞态存在有害副作用，则增大 `marginSec` 或在压缩期间通过 CDP 输入锁/提示隔离。
-- **结论**：待填
+- **结论**：待执行（批次 B，见 `spikes/RUNBOOK.md`）
 - **证据**：待填
 
 ---
@@ -196,14 +217,14 @@
 
 | ID | 验证主题 | 结论 | 对设计的影响 |
 | :- | :--- | :--- | :--- |
-| S1 | CDP 连接与最小化/失焦派发 `/compact` | 待填 | 决定全自动主通道是否可行 |
-| S2 | `PreInvocation` `terminate` 与 `user_markdown` | 待填 | 冻结 `pre_turn`/`mid_task` Hook 返回结构 |
-| S3 | App 端 `/compact <message>` 语义与单行化 | 待填 | 冻结续跑消息格式与单/两步派发流程 |
-| S4 | 压缩特征、$h_s$ 与 `cache_write` 归属 | 待填 | 冻结骤降检测阈值与成本模型参数 |
-| S5 | Sidecar 环境、共享目录与 `agentapi` 兜底 | 待填 | 冻结状态目录路径与兜底续跑契约 |
-| S6 | 多窗口/后台会话路由与防误投 | 待填 | 冻结 CDP 目标匹配与安全门控 |
-| S7 | 历史扫描学习宿主阈值 $H$ | 待填 | 填充 `profiles/models.json` 默认阈值 |
-| S8 | Windows Hook 延迟基准 | 待填 | 确定代码打包与读取上限参数 |
-| S9 | 后台任务与子代理状态判定 | 待填 | 冻结 `mid_task` 安全门控规则 |
-| S10 | 宿主自动压缩相对 `PreInvocation` 的时机 | 待填 | 决定 `turn_end` 应急模式是否启用 |
-| S11 | `idle_edge` 计时热压缩实测与竞态 | 待填 | 决定 `idle_edge` 是否默认启用及 `marginSec` |
+| S1 | CDP 连接与最小化/失焦派发 `/compact` | 待执行（批次 B） | 决定全自动主通道是否可行 |
+| S2 | `PreInvocation` `terminate` 与 `user_markdown` | 待执行（批次 B） | 冻结 `pre_turn`/`mid_task` Hook 返回结构 |
+| S3 | App 端 `/compact <message>` 语义与单行化 | 待执行（批次 B） | 冻结续跑消息格式与单/两步派发流程 |
+| S4 | 压缩特征、$h_s$ 与 `cache_write` 归属 | 离线已见 `SYSTEM|CHECKPOINT` 与 `cr=0`；$h_s$ 待实机 | 优先用 `SYSTEM|CHECKPOINT` 检测压缩；$h_s$ 待实机后决定 `idle_edge` |
+| S5 | Sidecar 环境、共享目录与 `agentapi` 兜底 | 待执行（批次 B） | 冻结状态目录路径与兜底续跑契约 |
+| S6 | 多窗口/后台会话路由与防误投 | 待执行（批次 B） | 冻结 CDP 目标匹配与安全门控 |
+| S7 | 历史扫描学习宿主阈值 $H$ | **已通过**（`neon=259k`, `hydrogen=509k`, `TTL≈3600s`, `p_c=0.82`） | TTL 必须按模型族学习，不能写死 300s；`idle_edge` 的 `fireAt` 对 gemini 约为 59 分钟后；$p_c=0.82$ 远高于 28% 盈亏平衡点，支持 `idle_edge`；claude 的 $H$/TTL 需在批次 B 或长期运行中学习 |
+| S8 | Windows Hook 延迟基准 | **风险（端到端 p95 > 400ms，内部 p95 < 13ms）** | 建议 G1 拆分为「内部耗时 p95 < 50ms」+「端到端以宿主 Node 冷启动为下限」；Phase 1 仅注册两 Hook 并做入口快速门控 |
+| S9 | 后台任务与子代理状态判定 | **已通过**（已建立 `RUNNING`/`DONE`/`SYSTEM_MESSAGE` 规则） | 冻结 `mid_task` 活跃任务集合与保守兜底门控规则 |
+| S10 | 宿主自动压缩相对 `PreInvocation` 的时机 | 离线见 neon 92.9% 在用户输入后压缩；待实机 | 若发生在 `PreInvocation` 前，需启用 `turn_end` 应急并评估下调 `mid_task` |
+| S11 | `idle_edge` 计时热压缩实测与竞态 | 待执行（批次 B） | 决定 `idle_edge` 是否默认启用及 `marginSec` |
