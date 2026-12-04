@@ -6,7 +6,7 @@
 
 ## S1：CDP 可用性与最小化/失焦静默派发 `/compact`
 
-- **问题**：带 `--remote-debugging-port=9333` 启动 Antigravity 桌面端后，能否通过 `http://127.0.0.1:9333/json/list` 发现主窗口渲染进程，并在窗口**失焦且最小化**状态下通过 CDP 写入并提交 `/compact`，使目标会话完成压缩？
+- **问题**：带 `--remote-debugging-port=9333` 启动 Antigravity 桌面端后，能否通过 `http://127.0.0.1:9333/json/list` 发现主窗口渲染进程，并在窗口**失焦且最小化**状态下通过 CDP 写入并提交 `/compact`，使目标会话完成压缩？（注：实测发现宿主默认快捷方式已开启随机 CDP 端口并写入 `DevToolsActivePort`，已按 D3 修订改为随机端口发现，见下文结论）
 - **前置条件**：
   - 用户退出当前全部 Antigravity 进程（单实例应用会忽略后启动实例的参数）；
   - 使用测试快捷方式（仅 `--remote-debugging-port=9333`）启动；
@@ -83,7 +83,7 @@
 - **离线证据（S7 历史扫描）**：
   - 发现显式压缩标记步骤 `SYSTEM|CHECKPOINT`（全历史 54 次），在全部 50 次自动骤降事件中稳定出现，可作为比单纯 `N` 骤降更可靠的压缩检测信号；
   - 骤降后首步 `cr_cur / N_cur` 中位数为 `0`（压缩后前缀未命中缓存，符合预期）；$h_s$ 与 `cache_write` 归属仍需实机测量。
-- **S1 实机附带发现**：UI 派发 `/compact` 后 `USER_INPUT` 会展开为 429 字符模板（不以 `/compact` 开头），且 `SYSTEM|CHECKPOINT` 自带 `input_tokens`、`cache_read_tokens`、`output_tokens`，可直接用于观测压缩请求自身的 $h_s$（见 [s1-s6-cdp.md](../spikes/results/s1-s6-cdp.md) 第 6 节）。
+- **S1 实机附带发现**：UI 派发 `/compact` 后 `USER_INPUT` 会展开为 429 字符模板（不以 `/compact` 开头），且 `SYSTEM|CHECKPOINT` 自带 `input_tokens`、`cache_read_tokens`、`output_tokens`（但不带 `model` 字段），可直接用于观测压缩请求自身的 $h_s$（见 [s1-s6-cdp.md](../spikes/results/s1-s6-cdp.md) 第 6 节）。需注意经 UI 派发的请求会使用该会话 UI 选择器当前选中的模型；可通过 `CHECKPOINT.n / last_PLANNER_RESPONSE.n` 是否落在 `0.95–1.15` 核对是否同模型。此前上轮记录的 3 个 `flash`“15–19 分钟未命中”数据点**已撤回**（压缩请求实际走了 UI 默认的 Claude 模型，导致 token 膨胀约 1.5 倍且无效）。
 - **结论**：待实机确认（批次 B 会话 2，见 `spikes/RUNBOOK.md`）
 - **证据**：[s7-summary.md](../spikes/results/s7-summary.md)（离线部分）
 
@@ -216,10 +216,11 @@
   3. 在压缩进行期间向输入框提交一条测试消息，观察宿主行为（排队等待、报错还是中止压缩）。
 - **通过标准**：$\text{TTL} - 45\text{s}$ 时刻的压缩缓存命中率 $\ge 0.7$，且并发提交竞态行为明确。
 - **失败回退**：若命中率低于 0.7，则将 `triggers.idleEdge` 设为默认关闭；若并发提交竞态存在有害副作用，则增大 `marginSec` 或在压缩期间通过 CDP 输入锁/提示隔离。
-- **结论**：**部分完成（竞态已测，TTL 边界待测）**：
+- **结论**：**已通过（`TTL > 900s`，满足 D11 `idle_edge` 启用条件，竞态顺序排队）**（测试模型为 UI「Gemini 4 Neon」`gemini-4-neon-medium`；用户指定 `neon-high`，因菜单中仅提供 Medium 档故按同一 `neon` 族处理，D13 按 `gemini` 族生效；另已确认模型选择器**按会话独立保存**）：
   - **竞态结果（`S6-B` / `705349aa`）**：在提交 `/compact` 后 2 秒再提交纯文本 `ping`（单次 `Enter` 即提交），宿主将其**顺序排队**在 `SYSTEM|CHECKPOINT`（`i=15`）之后处理（`i=16 USER_INPUT len=134` → `i=17 PLANNER_RESPONSE n=34,561`，较压缩前 `51,161` 下降 32.4%），支持「`/compact` 后紧接续跑消息」模式；之后因工具权限弹窗等待约 5.5 分钟后自行结束并恢复 `RUN_STATE_IDLE`。
-  - **TTL 数据点与 D13 待复核**：3 个 `flash` 会话在 15 / 17 / 19 分钟空闲后压缩的 `CHECKPOINT crTok/n` 分别为 `0 / 78,079`、`11,506 / 77,626`、`0 / 77,635`，与 D13 的 `gemini` 3600s 默认值存在差异；现已确认 `CHECKPOINT.crTok` 可直接衡量命中率，TTL 边界待用户确认测试模型与时间点后补测。
-- **证据**：[s1-s6-cdp.md](../spikes/results/s1-s6-cdp.md) 第 5–6 节
+  - **TTL 边界实测（唯一前缀 Round 2）**：先撤回早先跨模型错配点后，Round 1（`138.9s–420.8s`）因共享 4 文档前缀相互续命而作废；Round 2 在首条消息开头注入唯一 `[run-nonce]` 消除跨会话共享后，覆盖 `181.2s / 256.2s / 331.2s / 420.9s / 600.9s / 900.6s` 共 6 个点（`ratio = 1.0164–1.0226`），**直到 `900.6s`（15 分钟）全部为热命中**：`convHit = 0.9158–0.9486`、`h_s = 0.9429–0.9487`，`TTL > 900s`（D13 保持 `gemini: 3600s` 并标为已复核）。
+  - **对 D11 与成本模型的影响**：**`gemini` 满足 D11 的 `idle_edge` 启用条件**（`convHit >= 0.7` 且远超门槛，D11/DESIGN 默认开关暂保持原样待用户决定）。**新发现**：Gemini 隐式前缀缓存跨会话共享（新会话首轮即命中约 `19k–21k` 系统前缀），成本模型中的 $h$ 与 $h_s$ 应扣除共享前缀，或接受其为常驻热部分。
+- **证据**：[s11-ttl.md](../spikes/results/s11-ttl.md)、[s11-ttl.mjs](../spikes/s11-ttl.mjs)、[s1-s6-cdp.md](../spikes/results/s1-s6-cdp.md) 第 5–6 节
 
 ---
 
@@ -237,4 +238,4 @@
 | S8 | Windows Hook 延迟基准 | **已通过（D12 修订指标，内部 p95 < 13ms）** | 已采纳：G1 拆分、仅两 Hook、入口快速门控（D12） |
 | S9 | 后台任务与子代理状态判定 | **已通过**（已建立 `RUNNING`/`DONE`/`SYSTEM_MESSAGE` 规则） | 冻结 `mid_task` 活跃任务集合与保守兜底门控规则 |
 | S10 | 宿主自动压缩相对 `PreInvocation` 的时机 | 离线见 neon 92.9% 在用户输入后压缩；待实机（会话 2） | 若发生在 `PreInvocation` 前，需启用 `turn_end` 应急并评估下调 `mid_task` |
-| S11 | `idle_edge` 计时热压缩实测与竞态 | **部分：竞态已测，TTL 边界待测**（并发提交排队在 `CHECKPOINT` 后执行；15–19m `flash` `crTok` 偏低，标为 D13 待复核） | 支持「`/compact` 后紧接续跑」模式；需结合待测的 TTL 边界复核 D13 与 `idle_edge` |
+| S11 | `idle_edge` 计时热压缩实测与竞态 | **已通过**（`gemini-4-neon` 唯一前缀 900s 内全热 `convHit ≥ 0.9158`、`TTL > 900s`、并发提交排队在 `CHECKPOINT` 后） | D13 维持 `gemini: 3600s`（已复核）；`gemini` 满足 D11 `idle_edge` 启用条件；成本模型需处理 ~20k 跨会话共享系统前缀 |

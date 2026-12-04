@@ -728,6 +728,7 @@ async function cmdVerify(flags, state) {
         source: rec.source,
         type: rec.type,
         status: rec.status,
+        model: rec.model || null,
         tISO: Number.isFinite(rec.t) ? new Date(rec.t).toISOString() : null,
         n: rec.n,
         crTok: rec.crTok,
@@ -813,6 +814,187 @@ async function cmdCancel(flags, state) {
   }
 }
 
+async function cmdModelMenu(flags, state) {
+  const targetCid = resolveRef(flags.target, state);
+  const returnCid = flags['return-to'] ? resolveRef(flags['return-to'], state) : null;
+  const doList = Boolean(flags.list);
+  const pickSubstr = typeof flags.pick === 'string' ? flags.pick : null;
+  const doRestore = Boolean(flags.restore);
+
+  const targetIsMain = isMainCid(targetCid);
+  if (targetIsMain) {
+    const allowed = (doList && !pickSubstr) || (Boolean(pickSubstr) && doRestore);
+    if (!allowed) {
+      throw new Error('SAFETY ABORT: model-menu on MAIN only allows --list or (--pick with --restore)');
+    }
+  } else if (!state.testCids.includes(targetCid)) {
+    throw new Error(`SAFETY ABORT: target ${hashCid(targetCid)} not in testCids`);
+  }
+
+  const { sess } = await openAppSession();
+  try {
+    const nav = await navigateTo(sess, targetCid);
+    if (!nav.ok) {
+      throw new Error(`navigate to ${hashCid(targetCid)} failed: ${JSON.stringify(nav)}`);
+    }
+    if (targetIsMain) {
+      const cur = await routeCid(sess);
+      if (cur !== targetCid) {
+        throw new Error(`SAFETY ABORT: route mismatch on MAIN (current=${cur ? hashCid(cur) : 'null'})`);
+      }
+    } else {
+      await assertSafeTarget(sess, targetCid, state);
+    }
+
+    const opened = await evaluate(
+      sess,
+      `(() => {
+        const btn = document.querySelector('button[data-model-label]') || document.querySelector('button[aria-label^="Select model"]');
+        if (!btn) return { ok: false, reason: 'model_button_not_found' };
+        const beforeLabel = btn.getAttribute('aria-label') || null;
+        const expanded = btn.getAttribute('aria-expanded');
+        if (expanded !== 'true') {
+          btn.focus();
+          btn.click();
+        }
+        return { ok: true, beforeLabel, wasExpanded: expanded === 'true' };
+      })()`
+    );
+    if (!opened.ok) {
+      throw new Error(`model-menu failed: ${opened.reason}`);
+    }
+
+    const READ_ITEMS_EXPR = `(() => {
+      const els = Array.from(document.querySelectorAll('[role="option"],[role="menuitem"],[role="menuitemradio"],[role="menuitemcheckbox"]'));
+      return els
+        .filter((el) => {
+          const r = el.getBoundingClientRect();
+          const st = getComputedStyle(el);
+          return r.width > 0 && r.height > 0 && st.visibility !== 'hidden' && st.display !== 'none';
+        })
+        .map((el, idx) => ({
+          idx,
+          text: (el.textContent || '').replace(/\\s+/g, ' ').trim().slice(0, 80),
+          ariaChecked: el.getAttribute('aria-checked'),
+          ariaSelected: el.getAttribute('aria-selected'),
+        }));
+    })()`;
+
+    let items = [];
+    for (let attempt = 0; attempt < 2 && items.length === 0; attempt++) {
+      if (attempt === 1) {
+        await evaluate(
+          sess,
+          `(() => {
+            const btn = document.querySelector('button[data-model-label]') || document.querySelector('button[aria-label^="Select model"]');
+            if (btn) {
+              btn.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+              btn.click();
+            }
+          })()`
+        );
+      }
+      const deadline = Date.now() + 1500;
+      while (Date.now() < deadline) {
+        await sleep(200);
+        items = await evaluate(sess, READ_ITEMS_EXPR);
+        if (items.length > 0) break;
+      }
+    }
+
+    let pickedItem = null;
+    if (pickSubstr) {
+      const pickRes = await evaluate(
+        sess,
+        `(() => {
+          const needle = ${JSON.stringify(pickSubstr.toLowerCase())};
+          const els = Array.from(document.querySelectorAll('[role="option"],[role="menuitem"],[role="menuitemradio"],[role="menuitemcheckbox"]'));
+          const visible = els.filter((el) => {
+            const r = el.getBoundingClientRect();
+            const st = getComputedStyle(el);
+            return r.width > 0 && r.height > 0 && st.visibility !== 'hidden' && st.display !== 'none';
+          });
+          const match = visible.find((el) => (el.textContent || '').replace(/\\s+/g, ' ').trim().toLowerCase().includes(needle));
+          if (!match) return { picked: false };
+          const text = (match.textContent || '').replace(/\\s+/g, ' ').trim().slice(0, 80);
+          match.click();
+          return { picked: true, text };
+        })()`
+      );
+      if (pickRes.picked) {
+        pickedItem = pickRes.text;
+        await sleep(300);
+      } else {
+        await sess.send('Input.dispatchKeyEvent', {
+          type: 'keyDown',
+          key: 'Escape',
+          code: 'Escape',
+          windowsVirtualKeyCode: 27,
+        });
+        await sess.send('Input.dispatchKeyEvent', {
+          type: 'keyUp',
+          key: 'Escape',
+          code: 'Escape',
+          windowsVirtualKeyCode: 27,
+        });
+        await sleep(200);
+      }
+    } else {
+      await sess.send('Input.dispatchKeyEvent', {
+        type: 'keyDown',
+        key: 'Escape',
+        code: 'Escape',
+        windowsVirtualKeyCode: 27,
+      });
+      await sess.send('Input.dispatchKeyEvent', {
+        type: 'keyUp',
+        key: 'Escape',
+        code: 'Escape',
+        windowsVirtualKeyCode: 27,
+      });
+      await sleep(200);
+    }
+
+    const afterLabel = await evaluate(
+      sess,
+      `(() => {
+        const btn = document.querySelector('button[data-model-label]') || document.querySelector('button[aria-label^="Select model"]');
+        return btn ? (btn.getAttribute('aria-label') || null) : null;
+      })()`
+    );
+
+    let returnNav = null;
+    if (returnCid) {
+      returnNav = await navigateTo(sess, returnCid);
+    }
+    const afterCid = await routeCid(sess);
+
+    console.log(
+      JSON.stringify(
+        {
+          targetHash: hashCid(targetCid),
+          isMain: targetIsMain,
+          beforeLabel: opened.beforeLabel,
+          afterLabel,
+          picked: Boolean(pickedItem),
+          pickedItem,
+          itemCount: items.length,
+          items,
+          returnNavOk: returnNav ? returnNav.ok : null,
+          afterHash: afterCid ? hashCid(afterCid) : null,
+        },
+        null,
+        2
+      )
+    );
+    if (pickSubstr && !pickedItem) {
+      process.exitCode = 1;
+    }
+  } finally {
+    sess.close();
+  }
+}
+
 async function main() {
   const { cmd, flags } = parseArgs(process.argv);
   const state = loadState();
@@ -834,6 +1016,9 @@ async function main() {
       break;
     case 'cancel':
       await cmdCancel(flags, state);
+      break;
+    case 'model-menu':
+      await cmdModelMenu(flags, state);
       break;
     case 'verify':
       await cmdVerify(flags, state);

@@ -79,8 +79,7 @@
 
 1. **Transcript 标记与 S7 校准**：UI 派发 `/compact` 后，写入 `transcript.jsonl` 的 `USER_INPUT` 为展开后的 429 字符指令模板，**不以 `/compact` 开头**，导致 S7 的 `toRecord.userInputIsCompact` 无法识别，因此 S7 报告的「手动 `/compact` 0 次」存在漏计可能；稳定识别压缩事件的标记仍是 `SYSTEM_SDK|SYSTEM_MESSAGE` + `SYSTEM|CHECKPOINT`。
 2. **压缩请求 token 与 $h_s$ 可直接观测**：`SYSTEM|CHECKPOINT` 步骤自带 `input_tokens`、`cache_read_tokens`、`output_tokens`，因此 **S11 可直接用 `CHECKPOINT.crTok / CHECKPOINT.n` 衡量 $h_s$ 与缓存冷热，无需仅依赖耗时代理**。
-3. **D13 待复核数据点（模型 `flash`）**：
-   - `S1-A1`（空闲约 15 分钟）：`CHECKPOINT` `crTok/n = 0 / 78,079`
-   - `S1-A2`（空闲约 17 分钟）：`CHECKPOINT` `crTok/n = 11,506 / 77,626`（仅约 14.8% 部分命中）
-   - `S6-B`（空闲约 19 分钟）：`CHECKPOINT` `crTok/n = 0 / 77,635`
-   - 该 `flash` 样本在 15–19 分钟窗口内的隐式缓存已基本失效或仅部分命中，与 D13 暂定的 `gemini` 3600s 默认 TTL 不一致，需在 S11 边界实测后复核 D13（是否下调默认值或改为在线学习）。
+3. **已撤回的数据点（模型错配说明）**：
+   - 此前记录的 3 个 `flash` 会话在 15–19 分钟压缩的数据点（`S1-A1` `0/78,079`、`S1-A2` `11,506/77,626`、`S6-B` `0/77,635`）**已撤回，数据无效**。
+   - 核查发现：API `model: "flash"` 建上下文时模型为 `gemini-4-hydrogen-tiered-high`，但 UI 模型选择器当时为 `Orchestrator Claude Opus 5.5 High`；经 UI 派发的 `/compact` 与消息实际走的是 UI 选择器里的模型（`S6-B` `i=17`/`i=20` 的 `model = claude-opus-5-5-high`，且 `CHECKPOINT.n / lastN ≈ 78,079 / 51,236 ≈ 1.52`），属跨模型缓存不命中。
+   - 另附同模型热命中旁证：`S1-A1` 在 `i=24` 快速连续压缩时 `CHECKPOINT crTok/n = 25,977 / 30,785`（`0.84`），说明同模型下压缩请求可稳定命中缓存。

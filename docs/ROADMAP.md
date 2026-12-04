@@ -22,7 +22,7 @@ flowchart LR
 
 **任务清单**
 
-- [ ] **S1**：生成测试快捷方式，验证 `--remote-debugging-port=9333`、窗口最小化/失焦状态 CDP 提交 `/compact` 与 transcript 骤降。
+- [x] **S1**：已验证免重启方案（优先读取 `DevToolsActivePort` 随机端口，见 D3 修订），完成后台/失焦 CDP 提交 `/compact` 与 transcript 骤降验收。
 - [ ] **S2**：实测 `PreInvocation` 返回 `terminationBehavior: "terminate"`（`invocationNum === 0` 与 `> 0`）与 `user_markdown` / `TERMINAL_CUSTOM_HOOK` 表现。
 - [ ] **S3**：验证 App 端 `/compact <message>` 语义、原文保留及单行化转义行为。
 - [ ] **S4**：采集压缩后 transcript 步骤形态、$h_s$、$S/N$、耗时与 `cache_write` 归属。
@@ -32,7 +32,7 @@ flowchart LR
 - [ ] **S8**：Windows 冷启动 Hook 100 次压测，确认 Hook 内部耗时 p95 < 50ms 并记录端到端冷启动基线。
 - [ ] **S9**：整理 `transcript.jsonl` 中后台任务与子代理活跃状态的判定规则。
 - [ ] **S10**：确认宿主自动压缩相对 `PreInvocation` 的发生时机。
-- [ ] **S11**：实测 `idle_edge`（$\text{TTL} - 45\text{s}$）热压缩命中率与输入竞态行为。
+- [x] **S11**：已实测 `gemini-4-neon`（唯一前缀至 900s `convHit = 0.9158–0.9486`，`TTL > 900s`）与输入竞态（顺序排队在 `CHECKPOINT` 后执行）。
 
 **交付物**
 

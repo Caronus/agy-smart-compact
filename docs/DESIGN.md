@@ -106,7 +106,7 @@
 | $r$ | 输出相对未缓存输入的单价倍率 $p_{out}/p_{in}$ | 模型档案（常见 4–5） |
 | $O$ | 压缩摘要请求的输出 token 数 | 默认 4,000（S4 校准） |
 | $\hat{k}$ | 预计接下来还会发生的模型调用次数 | `task-forecast` 估算 |
-| $h_s$ | 压缩请求自身对前序上下文的缓存命中率 | 默认 0（保守），S4 实测后校准 |
+| $h_s$ | 压缩请求自身对前序上下文的缓存命中率 | 默认 0（保守），S4/S11 实测校准；注意 Gemini 隐式前缀缓存跨会话共享（新会话首轮即命中约 19k–21k 系统前缀），成本模型中的 $h$ 与 $h_s$ 应扣除共享前缀，或接受其为常驻热部分 |
 | $H$ | 宿主自动压缩阈值 | S7 从历史学习，缺省为模型窗口 $\times 0.80$ |
 | $\text{TTL}$ | 缓存空闲 TTL | 按模型族从 `learned/models.json` 学习；未学习时 claude 300s、gemini 3600s（S7 实测）、其他 300s |
 
@@ -414,7 +414,7 @@ sequenceDiagram
 | `hooks/pre-invocation.mjs` | 仅评估 `pre_turn`（`invocationNum == 0`）与 `mid_task`（`invocationNum > 0`）；首次调用时惰性初始化会话状态与模型档案 |
 | `hooks/stop.mjs` | 同步 `fullyIdle` 状态、检测压缩完成、布防 `idle_edge`；仅在 `triggers.turnEnd` 启用时评估应急 `turn_end` |
 | `sidecars/actuator/actuator.mjs` | 消费 `queue/pending`、管理 `idle_edge` 计时器与到点复核、执行 CDP 校验与派发、180s 骤降验收、重试及 `agentapi` 兜底续跑 |
-| `scripts/create-shortcut.mjs` | 生成或卸载带 `--remote-debugging-port=9333` 的桌面与开始菜单快捷方式 |
+| `scripts/create-shortcut.mjs` | 兜底脚本：仅在 `DevToolsActivePort` 缺失时生成或卸载带 `--remote-debugging-port=0 --remote-debugging-address=127.0.0.1` 的快捷方式 |
 | `scripts/link-dev.mjs` | 将本仓库软链接/目录联接（junction）到全局插件目录以便调试 |
 | `scripts/scan-history.mjs` | Phase 0 S7 一次性只读历史扫描，输出 `learned/models.json` 初始基线 |
 | `scripts/replay.mjs` | 离线回放指定 `transcript.jsonl`，打印逐轮遥测、成本收益与决策点 |
@@ -594,30 +594,29 @@ agy-smart-compact/
 
 ## 8. CDP 执行器设计
 
-### 8.1 专用快捷方式（`scripts/create-shortcut.mjs`）
+### 8.1 CDP 端口发现与兜底快捷方式（`scripts/create-shortcut.mjs`）
 
-- **生成方式**：使用 PowerShell 调用 `WScript.Shell` COM 对象，在桌面与开始菜单创建 `Antigravity (Smart Compact).lnk`。
-- **目标路径解析**：优先从现有的系统 Antigravity 快捷方式解析目标 exe；若未找到，回退至 `%LOCALAPPDATA%\Programs\Antigravity\Antigravity.exe`（由 S1 实机确认）。
-- **启动参数**：`--remote-debugging-port=<port>`，默认端口 `9333`（同步写入 `config.json`）。仅绑定 `127.0.0.1`。
-- **单实例限制**：Electron 单实例机制会忽略后续进程的调试参数，因此首次启用前必须**完全退出**已运行的 Antigravity，再通过专用快捷方式启动。
-- **可控与可逆**：运行 `create-shortcut.mjs` 前必须获得用户明确确认；同时提供 `--remove` 参数一键删除生成的快捷方式。
+- **首选端口发现**：优先从 `%APPDATA%\Antigravity\DevToolsActivePort` 第 1 行读取宿主已开启的随机 CDP 端口（`AGY_SMART_COMPACT_CDP_PORT` 可显式覆盖），并用 `GET http://127.0.0.1:<port>/json/version` 校验可达。Antigravity 默认安装的 `Antigravity.lnk` 已启用 `--remote-debugging-port=0 --remote-debugging-address=127.0.0.1`，通常无需生成新快捷方式或重启。
+- **兜底快捷方式**：仅当端口文件不存在或不可达时，经用户确认后由 `scripts/create-shortcut.mjs` 在桌面与开始菜单创建 `Antigravity (Smart Compact).lnk`（参数 `--remote-debugging-port=0 --remote-debugging-address=127.0.0.1`，弃用固定端口 `9333`），目标 exe 优先解析现有系统快捷方式或回退至 `%LOCALAPPDATA%\Programs\Antigravity\Antigravity.exe`；提供 `--remove` 一键删除。
+- **单实例限制**：若需通过兜底快捷方式启用，由于 Electron 单实例机制会忽略后续进程的启动参数，启用前必须**完全退出**已运行的 Antigravity 再启动。
 
-### 8.2 CDP 连接与派发流程
+### 8.2 CDP 连接与派发流程（S1 / S6 已验证契约）
 
 1. **发现页面目标**：`GET http://127.0.0.1:<port>/json/list`。
-2. **匹配目标 Page**：依据 `profiles/ui-selectors.json` 中按版本维护的 URL / Title 匹配规则筛选 Antigravity 主聊天页，若存在多个窗口则按 S6 规则匹配包含目标 `cid` 的窗口。
-3. **建立 WebSocket**：使用 Node 24 内置 `WebSocket` 连接 `webSocketDebuggerUrl`。
-4. **就绪复核（`Runtime.evaluate`）**：在页面上下文中检查三项条件，任一不满足即放弃本次提交：
-   - 当前显示会话 ID == 请求 `cid`（防止误投其他会话）；
-   - 聊天输入框文本为空（避免覆盖或打断用户正在输入的文字）；
-   - UI 当前处于空闲可输入状态。
-5. **路由切换（如 S6 验证支持）**：必要时在不激活 OS 窗口的前提下切入目标会话，并再次校验 `cid`。
-6. **静默写入与提交**：在不调用 `Page.bringToFront` 的前提下聚焦输入框 DOM → 调用 `Input.insertText` 写入已单行化的 `/compact ...` → 按 S1 确定的方式触发提交（发送按钮点击或 Enter 键盘事件）→ 立即关闭 WebSocket。
+2. **匹配目标 Page**：筛选 `type === "page"` 且 URL 匹配 `^https://127\.0\.0\.1(?::\d+)?/c/`（主应用采用带独立端口号的单页路由 `/c/<cid>`）。
+3. **派发前空闲校验**：通过有文档的 `ConversationService/GetConversation` 确认目标会话 `state.runState === "RUN_STATE_IDLE"`，避免在运行中或权限审批弹窗态下抢占。
+4. **建立 WebSocket**：使用 Node 24 内置 `WebSocket` 连接 `webSocketDebuggerUrl`（Electron 未实现 `Browser.getWindowForTarget` / `setWindowBounds`，执行器不控制窗口尺寸/最小化）。
+5. **侧栏无焦点路由与双重校验**：若当前路由 `location.pathname` 不等于 `/c/<targetCid>`，点击侧栏 `a[href="/c/<targetCid>"]` 切换；**紧挨着 `Input.insertText` 之前与 `Enter` 提交之前**必须各复核一次 `location.pathname === "/c/" + targetCid`，任一不匹配立即中止并清空未提交输入。
+6. **精确输入框与提交流程**：
+   - 必须使用精确选择器 `div[role="combobox"][contenteditable="true"][aria-label="Message input"][data-lexical-editor]`（权限弹窗出现时通用选择器会匹配 3 个可见输入框），且确认其为空后才写入；
+   - 聚焦后通过 `Input.insertText` 写入并读回确认；
+   - 发送 `/compact` 时，第 1 次 `Enter` 将其转为 Lexical decorator 芯片，**第 2 次 `Enter`（`enter_twice`）正式清空提交**（普通续跑文本 1 次 `Enter` 即可）；派发完成后若需切回原会话可点击原侧栏链接，最后立即关闭 WebSocket。
+   - **模型一致性与作用域说明**：经 UI 输入框派发的消息与 `/compact` 使用**该会话 UI 模型选择器当前选中的模型**（由用户日常选择），并非固定某个默认模型；实测确认该模型选择器**按会话独立保存**，非全局共享。
 
 ### 8.3 版本化选择器与安全隔离
 
 - `profiles/ui-selectors.json` 按 Antigravity App 版本号存放输入框、发送按钮、当前会话 ID 读取表达式与状态标志位。当选择器因 App 升级失效时，安全返回失败，由重试或 `agentapi` 兜底接管，绝不盲目点击或写入未知元素。
-- **安全提示**：开启 `--remote-debugging-port=9333` 意味着本机同用户下的任意本地进程均可连接该端口并控制应用；端口可在配置中修改，文档中明确提示该风险。
+- **安全提示**：开启本地调试端口（宿主默认快捷方式 `--remote-debugging-port=0 --remote-debugging-address=127.0.0.1` 已开启并写入 `DevToolsActivePort`）意味着本机同用户下的任意本地进程均可连接该端口并控制应用；可通过 `AGY_SMART_COMPACT_CDP_PORT` 指定端口，文档中明确提示该风险。
 - **UI 共存**：MVP 不向宿主页面注入任何持久 DOM；若 Phase 3 增加状态界面，将严格封装在独立 Shadow DOM 容器中，确保与 `agy-capsule` 等 UI 插件完全隔离。
 
 ---
@@ -644,7 +643,7 @@ agy-smart-compact/
 | `absoluteThresholds` | `{}` | — | 可选按模型覆盖绝对阈值，夹在 `16000`–`2000000` |
 | `cooldownMinutes` | `15` | `AGY_SMART_COMPACT_COOLDOWN_MIN` | 同一会话两次压缩最小间隔 |
 | `minGrowthTokens` | `40000` | `AGY_SMART_COMPACT_MIN_GROWTH` | 压缩后至少再增长多少 token 才允许再次触发 |
-| `cdp.port` | `9333` | `AGY_SMART_COMPACT_CDP_PORT` | CDP 监听端口（仅 `127.0.0.1`） |
+| `cdp.port` | `"auto"` | `AGY_SMART_COMPACT_CDP_PORT` | `"auto"` 时读取 `DevToolsActivePort`，或显式指定端口（仅 `127.0.0.1`） |
 | `cdp.dispatchTimeoutSec` | `20` | — | 单次 CDP 派发操作超时 |
 | `verifyTimeoutSec` | `180` | — | 提交 `/compact` 后等待 transcript 骤降的超时 |
 | `maxRetries` | `1` | — | 派发或验收失败后的最大重试次数 |
@@ -668,9 +667,8 @@ agy-smart-compact/
      }
    }
    ```
-3. **生成快捷方式**：经用户确认后执行 `node scripts/create-shortcut.mjs`，生成 `Antigravity (Smart Compact).lnk`（`--remote-debugging-port=9333`）。
-4. **重启应用**：完全退出当前 Antigravity，再通过新快捷方式重新启动。
-5. **自检**：运行自检命令验证插件加载、Sidecar 在线及 `http://127.0.0.1:9333/json/version` 可达。
+3. **检查 CDP 端口（按需兜底）**：先运行自检检查 `%APPDATA%\Antigravity\DevToolsActivePort`；仅当端口文件缺失或不可达时，经用户确认执行 `node scripts/create-shortcut.mjs`，生成 `Antigravity (Smart Compact).lnk`（`--remote-debugging-port=0 --remote-debugging-address=127.0.0.1`）并退出重启 Antigravity。
+4. **自检**：运行自检命令验证插件加载、Sidecar 在线及 `http://127.0.0.1:<发现的端口>/json/version` 可达。
 
 ---
 
