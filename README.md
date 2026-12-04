@@ -2,7 +2,7 @@
 
 面向 **Google Antigravity 桌面端** 的缓存感知型全自动上下文压缩插件。
 
-> **当前状态**：规划阶段（v0.2，未开始实现）。仓库目前仅包含设计、调研与实施规划文档，尚未编写业务代码。
+> **当前状态**：Phase 0 进行中（批次 A 离线验证已完成；批次 B 实机验证待执行）。尚未编写插件业务代码。
 
 ## 核心特性
 
@@ -18,4 +18,4 @@
 | [docs/DESIGN.md](./docs/DESIGN.md) | 主设计文档：平台调研、成本模型、触发器、系统架构、数据契约、CDP 执行器与配置规范 |
 | [docs/SPIKES.md](./docs/SPIKES.md) | Phase 0 技术验证清单（S1–S11）：前置条件、步骤、通过标准与失败回退 |
 | [docs/ROADMAP.md](./docs/ROADMAP.md) | 分阶段实施计划（Phase 0–4）、验收标准、测试策略、风险登记与工期估算 |
-| [docs/DECISIONS.md](./docs/DECISIONS.md) | 架构决策记录（ADR，D1–D11） |
+| [docs/DECISIONS.md](./docs/DECISIONS.md) | 架构决策记录（ADR，D1–D13） |

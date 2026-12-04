@@ -17,7 +17,7 @@
 
 | 编号 | 目标 | 可验证指标 |
 | :- | :--- | :--- |
-| G1 | 精确遥测与低延迟 Hook | 与 `transcript.jsonl` 原始数值误差为 0；Windows 冷启动 Hook 延迟 p95 < 200ms |
+| G1 | 精确遥测与低延迟 Hook | 与 `transcript.jsonl` 原始数值误差为 0；**Hook 内部耗时 p95 < 50ms**（S8 宿主实测 7.7–12.3ms）；端到端以宿主 Node 冷启动为下限（S8 宿主实测 p95 约 370–470ms），不得高于同机空 Node 进程基线 + 50ms |
 | G2 | 在安全边界、宿主阈值前触发 | 回放至少 5 份真实 transcript，所有触发点均位于回合起始或安全步骤边界 |
 | G3 | 全自动无人值守执行 | 通过 CDP 静默派发原生 `/compact`，失焦/最小化状态下可完成压缩与续跑 |
 | G4 | 纯本地、零内部 RPC、零依赖 | Node.js ESM 零第三方运行时依赖，不调用未文档化的内部 RPC |
@@ -108,6 +108,7 @@
 | $\hat{k}$ | 预计接下来还会发生的模型调用次数 | `task-forecast` 估算 |
 | $h_s$ | 压缩请求自身对前序上下文的缓存命中率 | 默认 0（保守），S4 实测后校准 |
 | $H$ | 宿主自动压缩阈值 | S7 从历史学习，缺省为模型窗口 $\times 0.80$ |
+| $\text{TTL}$ | 缓存空闲 TTL | 按模型族从 `learned/models.json` 学习；未学习时 claude 300s、gemini 3600s（S7 实测）、其他 300s |
 
 ### 4.2 数学公式（以未缓存输入 token 当量计价）
 
@@ -173,7 +174,7 @@ $$B = \hat{k}\Delta - C_{cmp}$$
 | 在缓存过期（TTL）前回来继续 | 约 $N(1 - h_s d) + O r + S$ | 基本相同 | 打平（热压缩省等待） |
 | 在缓存过期（TTL）后回来继续 | 比任务前少付约 $N h_s d \approx 171\text{k}$ | 基准（约 $O r + S$） | **任务后热压缩** |
 
-尽管热压缩在成本上占优，回合结束后**立即**压缩仍有两项现实缺陷：一是容易丢失用户紧接着追问细节所需的上下文；二是压缩耗时数十秒期间存在用户输入竞态。因此本插件不在 `Stop` 时立即派发，而是在 **TTL 临界点**（默认 `lastStepAt + TTL - 45s`）触发 `idle_edge`：4 分多钟未追问通常意味着不会立刻追问局部细节，且压缩耗时藏在用户离开期间。
+尽管热压缩在成本上占优，回合结束后**立即**压缩仍有两项现实缺陷：一是容易丢失用户紧接着追问细节所需的上下文；二是压缩耗时数十秒期间存在用户输入竞态。因此本插件不在 `Stop` 时立即派发，而是在 **TTL 临界点**（Claude 约 4 分 15 秒；Gemini 实测 TTL≈3600s，约 59 分钟；`fireAt = lastStepAt + TTL - 45s`，其中 TTL 按模型族取值）触发 `idle_edge`：这段空闲后未追问通常意味着不会立刻追问局部细节，且压缩耗时藏在用户离开期间。
 
 以「不压缩」为基准（保守忽略后续多轮节省），`idle_edge` 收益 $G$、误判损失 $L$ 与期望收益 $E$ 为：
 
@@ -193,7 +194,7 @@ $$G = N h_s d - O r - S,\quad L = N(1 - h_s d) + O r,\quad E = p_c G - (1 - p_c)
 
 | 触发器 | 角色 | Hook 挂载点 | 触发条件 | 动作与续跑消息 |
 | :--- | :--- | :--- | :--- | :--- |
-| **`idle_edge`** | **条件满足时优先** | `Stop` 布防 + Sidecar 计时器 | **布防**：`Stop` (`NO_TOOL_CALL` 且 `fullyIdle == true`) 且 $N \ge 0.50H$（`TERMINAL_CUSTOM_HOOK` 不布防），写入 `fireAt = lastStepAt + TTL - marginSec`（默认提前 45s，`TTL - marginSec < 60s` 时不布防；同一 `cid` 新布防替换旧布防）。**到点复核**：无新步骤、CDP 确认输入框为空/会话匹配/UI 空闲、$N \ge 0.50H$、$h_s \ge 0.7$、冷却满足且布防后未压缩、期望收益 $E > 0$ | Sidecar 派发纯 `/compact`（不追加续跑消息） |
+| **`idle_edge`** | **条件满足时优先** | `Stop` 布防 + Sidecar 计时器 | **布防**：`Stop` (`NO_TOOL_CALL` 且 `fullyIdle == true`) 且 $N \ge 0.50H$（`TERMINAL_CUSTOM_HOOK` 不布防），写入 `fireAt = lastStepAt + TTL - marginSec`（默认提前 45s，`TTL - marginSec < 60s` 时不布防；同一 `cid` 新布防替换旧布防；TTL 按模型族学习，见 §4.1）。**到点复核**：无新步骤、CDP 确认输入框为空/会话匹配/UI 空闲、$N \ge 0.50H$、$h_s \ge 0.7$、冷却满足且布防后未压缩、期望收益 $E > 0$ | Sidecar 派发纯 `/compact`（不追加续跑消息） |
 | **`pre_turn`** | **主力兜底** | `PreInvocation` (`invocationNum == 0`) | $N \ge 0.50H$ 且成本收益 $B > 0$；**或** $N + \hat{k} \times g_{avg} \ge 0.85H$（$g_{avg}$ 为近期每次调用平均上下文增量） | 写入队列 → 注入 `user_markdown` 提示 → `terminationBehavior: "terminate"` → CDP 派发 `/compact <原文续跑>` |
 | **`mid_task`** | **安全网** | `PreInvocation` (`invocationNum > 0`) | $N \ge 0.85H$，**且** `transcript.jsonl` 显示当前无运行中的后台命令或子代理（S9 规则；无法确定时不触发） | 写入队列 → 注入 `user_markdown` 提示 → `terminationBehavior: "terminate"` → CDP 派发 `/compact <中断续跑>` |
 | **`turn_end`** | **应急（默认关闭，`triggers.turnEnd=false`）** | `Stop` (`terminationReason == "NO_TOOL_CALL"` 且 `fullyIdle == true`) | 仅当 S10 证实宿主会在 `PreInvocation` 之前自动压缩时启用；`Stop` 且 `NO_TOOL_CALL` 且 `fullyIdle`，$N \ge 0.95H$，CDP 确认输入框为空 | 写入队列 → CDP 派发纯 `/compact`（不追加续跑消息） |
@@ -261,7 +262,6 @@ flowchart LR
 
     subgraph Plugin["agy-smart-compact 插件"]
         subgraph Hooks["hooks/ 薄适配层"]
-            SS["session-start.mjs"]
             PI["pre-invocation.mjs"]
             ST["stop.mjs"]
         end
@@ -400,7 +400,7 @@ sequenceDiagram
 | :--- | :--- |
 | `core/transcript-reader.mjs` | 尾部有界读取 `transcript.jsonl`（最大 256KB），维护字节偏移增量缓存，按 `step_index` 去重，容忍尾部半行或损坏 JSON 行 |
 | `core/telemetry.mjs` | 计算 $N$、$h$、空闲时长、近期每次调用增长 $g_{avg}$；检测压缩骤降（如 $N_t < 0.6 N_{t-1}$ 且非模型切换） |
-| `core/model-profiles.mjs` | 合并 `profiles/models.json`、用户覆盖及 `learned/models.json`（$H$、TTL、$S/N$、$h_s$） |
+| `core/model-profiles.mjs` | 合并 `profiles/models.json`、用户覆盖及 `learned/models.json`（$H$、TTL、$S/N$、$h_s$）；TTL 按模型族学习并带族默认值 |
 | `core/cost-model.mjs` | 纯函数实现 §4.2 公式及 §4.5 `idle_edge` 期望收益 $E$ |
 | `core/task-forecast.mjs` | 实现 §4.4 剩余调用数 $\hat{k}$ 估算 |
 | `core/policy.mjs` | 纯函数状态机，无任何 I/O，输入遥测与状态快照，输出 `{ trigger, action, reason }` |
@@ -410,9 +410,8 @@ sequenceDiagram
 | `core/config.mjs` | 合并默认配置、`config.json` 与 `AGY_SMART_COMPACT_*` 环境变量 |
 | `core/cdp-client.mjs` | 基于 Node 24 内置 `fetch` + `WebSocket` 的轻量 CDP 客户端，读取 `profiles/ui-selectors.json` |
 | `core/i18n.mjs` | 中英文 `user_markdown` 提示与错误文案 |
-| `hooks/_run.mjs` | Hook 公共执行壳：解析 stdin、设置 1.5s 内部软超时、捕获一切异常并输出 `{}` 防止阻塞宿主 |
-| `hooks/session-start.mjs` | 初始化会话状态文件与模型档案，不向对话注入任何内容 |
-| `hooks/pre-invocation.mjs` | 仅评估 `pre_turn`（`invocationNum == 0`）与 `mid_task`（`invocationNum > 0`） |
+| `hooks/_run.mjs` | Hook 公共执行壳：解析 stdin、设置 1.5s 内部软超时、捕获一切异常并输出 `{}` 防止阻塞宿主；入口快速门控：比对 state 中记录的 transcript `mtime/size`，无变化则直接输出 `{}`；禁止启动期动态 import |
+| `hooks/pre-invocation.mjs` | 仅评估 `pre_turn`（`invocationNum == 0`）与 `mid_task`（`invocationNum > 0`）；首次调用时惰性初始化会话状态与模型档案 |
 | `hooks/stop.mjs` | 同步 `fullyIdle` 状态、检测压缩完成、布防 `idle_edge`；仅在 `triggers.turnEnd` 启用时评估应急 `turn_end` |
 | `sidecars/actuator/actuator.mjs` | 消费 `queue/pending`、管理 `idle_edge` 计时器与到点复核、执行 CDP 校验与派发、180s 骤降验收、重试及 `agentapi` 兜底续跑 |
 | `scripts/create-shortcut.mjs` | 生成或卸载带 `--remote-debugging-port=9333` 的桌面与开始菜单快捷方式 |
@@ -438,7 +437,6 @@ agy-smart-compact/
 │  └─ ui-selectors.json
 ├─ hooks/
 │  ├─ _run.mjs
-│  ├─ session-start.mjs
 │  ├─ pre-invocation.mjs
 │  └─ stop.mjs
 ├─ core/
@@ -652,6 +650,7 @@ agy-smart-compact/
 | `maxRetries` | `1` | — | 派发或验收失败后的最大重试次数 |
 | `fallbackResume` | `true` | — | 被 `terminate` 中止后若 CDP 失败，是否启用 `agentapi` 兜底续跑 |
 | `profiles` | `{}` | — | 模型档案字段手动覆盖（窗口/TTL/折扣/价格比） |
+| `ttlDefaults` | `{"claude":300,"gemini":3600,"default":300}` | — | 未学习时按模型族使用的 TTL 默认值（learned 值优先） |
 | `anchor.enabled` | `false` | `AGY_SMART_COMPACT_ANCHOR` | 状态锚点开关（D8 待定，Phase 3 可选） |
 
 ---
