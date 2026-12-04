@@ -106,6 +106,7 @@ export function computeTelemetry(steps, prevState = null) {
 
   let lastStep = null;
   let lastCheckpoint = null;
+  let lastUserInputText = '';
   let compactionDetected = false;
   // Walk steps strictly chronologically; never compare an older step in a re-read tail
   // against prevState.contextTokens from a later step.
@@ -123,6 +124,9 @@ export function computeTelemetry(steps, prevState = null) {
 
     if (st.isUserInput) {
       turnInvocations = 0;
+      if (typeof st.contentText === 'string' && st.contentText.trim()) {
+        lastUserInputText = st.contentText;
+      }
     }
 
     if (st.isCheckpoint) {
@@ -183,6 +187,7 @@ export function computeTelemetry(steps, prevState = null) {
     lastStepSource: lastStep?.source || null,
     lastStepIsUserInput: Boolean(lastStep?.isUserInput),
     lastUserInputIsCompact: Boolean(lastStep?.userInputIsCompact),
+    lastUserInputText,
     compactionDetected,
     lastCheckpointStepIdx: lastCheckpoint?.i ?? null,
     lastCheckpointHs:

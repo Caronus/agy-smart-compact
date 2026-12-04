@@ -33,10 +33,21 @@ export function createInitialState(cid) {
     lastCompactionAt: 0,
     lastCompactionTokens: 0,
     fullyIdle: true,
-    phase: 'IDLE', // IDLE | PAUSED | DISPATCHING
+    phase: 'IDLE', // IDLE | TIMER | PAUSED | DISPATCHING
     lockOwner: null,
     lockExpiresAt: 0,
+    timerReqId: null,
+    timerFireAt: 0,
   };
+}
+
+export function listSessionStateFiles(dataDir) {
+  const stateDir = path.join(dataDir, 'state');
+  if (!fs.existsSync(stateDir)) return [];
+  return fs
+    .readdirSync(stateDir)
+    .filter((f) => f.endsWith('.json') && !f.includes('.tmp.'))
+    .map((f) => path.join(stateDir, f));
 }
 
 export function readSessionState(dataDir, cid) {

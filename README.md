@@ -2,7 +2,7 @@
 
 面向 **Google Antigravity 桌面端** 的缓存感知型全自动上下文压缩插件。
 
-> **当前状态**：**Phase 1 核心代码与自动化测试已完成**（`node --test` 23/23 通过、5 份真实会话离线回放通过、Hook 内部 p95 `36.25ms < 50ms`），可随时挂载实机验收 `pre_turn` 全自动压缩或继续 Phase 2。
+> **当前状态**：**Phase 1–2 完整 MVP 代码与自动化测试已完成**（`pre_turn` + `mid_task` + 可选 `idle_edge` + 应急 `turn_end` + 崩溃自愈与 `agentapi` 兜底续跑；`node --test` 33/33 通过），待挂载进行实机端到端验收。
 
 ## 核心特性
 

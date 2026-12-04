@@ -76,11 +76,11 @@ flowchart LR
 
 **任务清单**
 
-- [ ] 在 `hooks/pre-invocation.mjs` 中完善并启用 `mid_task`（0.85H + S9 活跃任务门控）。
-- [ ] 实现可选的 `idle_edge`（默认关闭，见 D11 修订）：`hooks/stop.mjs` 布防 + `actuator.mjs` 计时器管理、到点复核与 `core/cost-model.mjs` 期望收益 $E$ 计算。
-- [ ] 完善 `actuator.mjs` 的暂停态接管、单行续跑消息派发、失败重试与 `agentapi send-message` 普通文本兜底逻辑。
-- [ ] 根据 S10 结论在 `hooks/stop.mjs` 中实现 `turn_end` 应急模式（$N \ge 0.95H$，默认关闭）。
-- [ ] 补齐 `mid_task` / `idle_edge` / `turn_end` 状态机分支与异常恢复单元测试。
+- [x] 在 `hooks/pre-invocation.mjs` 与 `core/policy.mjs` 中完善并启用 `mid_task`（0.85H + S9 活跃任务门控 + 0.95H 绕过冷却 + 从 transcript 提取中断目标）。
+- [x] 实现可选的 `idle_edge`（默认关闭，见 D11 修订）：`core/policy.mjs` `evaluateStop` + `hooks/stop.mjs` 布防 + `hooks/pre-invocation.mjs` 提前返回 100% 撤防 + `actuator.mjs` 到点复核与期望收益 $E$ 计算。
+- [x] 完善 `actuator.mjs` 与 `core/queue.mjs` 的崩溃自愈（`recoverStaleSessions`）、暂停态接管、优先级 tick、去重/取消、差异化重试与 `agentapi send-message` 普通文本兜底逻辑。
+- [x] 根据 S10 结论在 `hooks/stop.mjs` 中实现 `turn_end` 应急模式（$N \ge 0.95H$，默认关闭）。
+- [x] 补齐 `mid_task` / `idle_edge` / `turn_end` 状态机分支与异常恢复单元测试（`node --test` 33/33 通过；待挂载实机统一完成 Phase 1–2 端到端验收）。
 
 **交付物**
 

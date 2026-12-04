@@ -47,6 +47,75 @@ export function listPendingFiles(dataDir) {
     .sort();
 }
 
+export function readPendingPayload(dataDir, filename) {
+  const { pending } = getQueueDirs(dataDir);
+  const filePath = path.join(pending, filename);
+  try {
+    return JSON.parse(fs.readFileSync(filePath, 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+export function listPendingRequests(dataDir, cid = null) {
+  const files = listPendingFiles(dataDir);
+  const out = [];
+  for (const filename of files) {
+    const payload = readPendingPayload(dataDir, filename);
+    if (!payload) continue;
+    if (cid && payload.cid !== cid) continue;
+    out.push({ filename, payload });
+  }
+  return out;
+}
+
+/**
+ * Remove pending queue items matching cid (and optional kind filter).
+ * Used when a user returns before idle_edge fireAt or a higher-priority trigger supersedes a timer.
+ */
+export function cancelPendingRequests(dataDir, cid, { kinds = null } = {}) {
+  const { pending } = getQueueDirs(dataDir);
+  if (!cid || !fs.existsSync(pending)) return { cancelledCount: 0, cancelledIds: [] };
+  const kindSet = Array.isArray(kinds) ? new Set(kinds) : kinds instanceof Set ? kinds : null;
+  const cancelledIds = [];
+  for (const filename of listPendingFiles(dataDir)) {
+    const payload = readPendingPayload(dataDir, filename);
+    if (!payload || payload.cid !== cid) continue;
+    if (kindSet && !kindSet.has(payload.kind)) continue;
+    try {
+      fs.unlinkSync(path.join(pending, filename));
+      cancelledIds.push(payload.id || filename);
+    } catch {
+      // Already claimed or removed concurrently
+    }
+  }
+  return { cancelledCount: cancelledIds.length, cancelledIds };
+}
+
+export function cancelRequest(dataDir, filename, reasonMeta = {}) {
+  const dirs = ensureQueueDirs(dataDir);
+  const src = path.join(dirs.processing, filename);
+  const dst = path.join(dirs.done, filename);
+  let payload = {};
+  try {
+    payload = JSON.parse(fs.readFileSync(src, 'utf8'));
+  } catch {
+    // ignore
+  }
+  atomicWriteJson(dst, {
+    ...payload,
+    cancelled: true,
+    cancelledAt: Date.now(),
+    result: reasonMeta,
+  });
+  try {
+    if (fs.existsSync(src)) fs.unlinkSync(src);
+  } catch {
+    // ignore
+  }
+  return dst;
+}
+
 /**
  * Atomically claim a pending queue item by renaming it into processing/.
  * Returns null if another worker already claimed it.

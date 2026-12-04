@@ -5,7 +5,7 @@ import { formatPauseNotice } from '../core/i18n.mjs';
 import { buildCompactMessage, buildFallbackMessage } from '../core/message-builder.mjs';
 import { loadLearnedModels, resolveModelProfile } from '../core/model-profiles.mjs';
 import { evaluatePreInvocation } from '../core/policy.mjs';
-import { enqueueRequest } from '../core/queue.mjs';
+import { cancelPendingRequests, enqueueRequest } from '../core/queue.mjs';
 import {
   appendDecisionLog,
   hashCid,
@@ -26,13 +26,36 @@ export function handlePreInvocation(input, { dataDir, config, nowMs = Date.now()
   const state = readSessionState(dataDir, cid);
   const invNum = typeof input?.invocationNum === 'number' ? input.invocationNum : 0;
 
+  // Phase 2: 100% cancel any armed idle_edge / turn_end timer when user returns before fireAt
+  let timerCancelled = false;
+  if (state.phase === 'TIMER' || invNum === 0) {
+    const cancelRes = cancelPendingRequests(dataDir, cid, { kinds: ['idle_edge', 'turn_end'] });
+    if (cancelRes.cancelledCount > 0 || state.phase === 'TIMER') {
+      timerCancelled = true;
+      state.phase = 'IDLE';
+      state.timerReqId = null;
+      state.timerFireAt = 0;
+      appendDecisionLog(dataDir, {
+        cidHash: hashCid(cid),
+        hook: 'PreInvocation',
+        invNum,
+        action: 'cancelled_timer',
+        reason: 'user_returned_before_fire_at',
+        cancelledCount: cancelRes.cancelledCount,
+      });
+    }
+  }
+
   // D12 fast gate: if transcript stat is unchanged and we are not at turn start, skip full parse
-  if (invNum > 0 && isTranscriptUnchanged(state, transcriptPath)) {
+  if (!timerCancelled && invNum > 0 && isTranscriptUnchanged(state, transcriptPath)) {
     return {};
   }
 
   const tail = readTranscriptTail(transcriptPath);
-  if (!tail.exists) return {};
+  if (!tail.exists) {
+    if (timerCancelled) writeSessionState(dataDir, cid, state);
+    return {};
+  }
 
   const telemetry = computeTelemetry(tail.steps, state);
   const modelName = telemetry.model || (typeof input?.modelName === 'string' ? input.modelName : '');
@@ -46,6 +69,8 @@ export function handlePreInvocation(input, { dataDir, config, nowMs = Date.now()
     state.phase = 'IDLE';
     state.lockOwner = null;
     state.lockExpiresAt = 0;
+    state.timerReqId = null;
+    state.timerFireAt = 0;
   }
 
   const decision = evaluatePreInvocation({
@@ -74,17 +99,22 @@ export function handlePreInvocation(input, { dataDir, config, nowMs = Date.now()
   let hookOutput = {};
 
   if (decision.action === 'terminate_and_queue') {
-    const lastUserInput = typeof input?.lastUserInput === 'string' ? input.lastUserInput : '';
+    const rawUserInput = typeof input?.lastUserInput === 'string' ? input.lastUserInput : '';
+    const effectiveUserInput =
+      rawUserInput.trim() || (decision.trigger === 'mid_task' ? telemetry.lastUserInputText || '' : '');
     const built = buildCompactMessage({
       kind: decision.trigger,
-      lastUserInput,
+      lastUserInput: effectiveUserInput,
       lang: config.lang,
     });
     const fallbackMessage = buildFallbackMessage({
       kind: decision.trigger,
-      lastUserInput,
+      lastUserInput: effectiveUserInput,
       lang: config.lang,
     });
+
+    // Ensure no stale idle_edge / turn_end remains queued for this conversation
+    cancelPendingRequests(dataDir, cid, { kinds: ['idle_edge', 'turn_end'] });
 
     const verifyTimeoutMs = Math.max(30, Number(config.verifyTimeoutSec || 180)) * 1000;
     const queued = enqueueRequest(dataDir, {
@@ -105,6 +135,8 @@ export function handlePreInvocation(input, { dataDir, config, nowMs = Date.now()
     nextState.phase = 'PAUSED';
     nextState.lockOwner = queued.id;
     nextState.lockExpiresAt = nowMs + verifyTimeoutMs + 60000;
+    nextState.timerReqId = null;
+    nextState.timerFireAt = 0;
 
     // S2 frozen contract: MUST use errorMessage + terminate (NEVER systemMessage.metadata.user_markdown)
     hookOutput = {

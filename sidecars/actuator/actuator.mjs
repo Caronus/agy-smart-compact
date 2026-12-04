@@ -4,16 +4,20 @@ import { fileURLToPath } from 'node:url';
 import { dispatchCompact, getConversationRunState } from '../../core/cdp-client.mjs';
 import { loadConfig, resolveDataDir } from '../../core/config.mjs';
 import {
+  cancelRequest,
   claimRequest,
   completeRequest,
   failRequest,
   listPendingFiles,
+  listPendingRequests,
+  readPendingPayload,
   recoverProcessing,
   requeueRequest,
 } from '../../core/queue.mjs';
 import {
   appendDecisionLog,
   hashCid,
+  listSessionStateFiles,
   readSessionState,
   writeSessionState,
 } from '../../core/state-store.mjs';
@@ -131,6 +135,113 @@ export async function verifyCompaction(
   return { verified: false, reason: 'verify_timeout' };
 }
 
+const KIND_PRIORITY = {
+  pre_turn: 0,
+  mid_task: 0,
+  turn_end: 1,
+  idle_edge: 2,
+};
+
+function isUserBusyReason(reason) {
+  const r = String(reason || '');
+  return r === 'input_not_empty' || r.startsWith('conversation_not_idle:');
+}
+
+/**
+ * Recover stale session locks or orphaned TIMER phases (e.g. after a sidecar crash or manual kill).
+ */
+export function recoverStaleSessions(dataDir, { nowMs = Date.now() } = {}) {
+  const pending = listPendingRequests(dataDir);
+  const pendingCids = new Set(pending.map((p) => p.payload.cid));
+  const pendingTimerIds = new Set(
+    pending.filter((p) => p.payload.kind === 'idle_edge' && p.payload.id).map((p) => p.payload.id)
+  );
+
+  let recovered = 0;
+  for (const filePath of listSessionStateFiles(dataDir)) {
+    const cid = path.basename(filePath, '.json');
+    const state = readSessionState(dataDir, cid);
+    let dirty = false;
+
+    if (
+      (state.phase === 'PAUSED' || state.phase === 'DISPATCHING') &&
+      nowMs >= (state.lockExpiresAt || 0) &&
+      !pendingCids.has(state.cid)
+    ) {
+      state.phase = 'IDLE';
+      state.lockOwner = null;
+      state.lockExpiresAt = 0;
+      dirty = true;
+    }
+
+    if (state.phase === 'TIMER' && (!state.timerReqId || !pendingTimerIds.has(state.timerReqId))) {
+      state.phase = 'IDLE';
+      state.timerReqId = null;
+      state.timerFireAt = 0;
+      dirty = true;
+    }
+
+    if (dirty) {
+      writeSessionState(dataDir, state.cid, state);
+      recovered++;
+    }
+  }
+  return recovered;
+}
+
+/**
+ * Phase 2 pre-dispatch recheck for non-pausing triggers (idle_edge / turn_end):
+ * verify no new steps occurred, no active async work, not superseded, and host runState is IDLE.
+ */
+async function recheckNonPausingRequest(req, state, { readTailImpl, getRunStateImpl }) {
+  if ((state.phase === 'PAUSED' || state.phase === 'DISPATCHING') && state.lockOwner !== req.id) {
+    return { ok: false, reason: 'superseded_by_active_dispatch' };
+  }
+  if (req.kind === 'idle_edge' && state.timerReqId && state.timerReqId !== req.id) {
+    return { ok: false, reason: 'superseded_by_newer_timer' };
+  }
+  if (
+    Number.isFinite(req.stepIdx) &&
+    Number.isFinite(state.lastStepIdx) &&
+    state.lastStepIdx > req.stepIdx
+  ) {
+    return { ok: false, reason: 'new_steps_since_armed' };
+  }
+
+  if (req.transcriptPath) {
+    const tail = readTailImpl(req.transcriptPath);
+    if (tail.exists) {
+      const tel = computeTelemetry(tail.steps);
+      if (Number.isFinite(req.stepIdx) && tel.lastStepIdx > req.stepIdx) {
+        return { ok: false, reason: 'new_steps_since_armed' };
+      }
+      if (
+        tel.compactionDetected ||
+        (Number.isFinite(req.contextTokens) &&
+          req.contextTokens > 0 &&
+          tel.n > 0 &&
+          tel.n < req.contextTokens * 0.6)
+      ) {
+        return { ok: false, reason: 'already_compacted' };
+      }
+      if (tel.hasActiveAsyncWork) {
+        return { ok: false, reason: 'active_async_work' };
+      }
+    }
+  }
+
+  try {
+    const rs = await getRunStateImpl(req.cid);
+    if (rs && rs !== 'RUN_STATE_IDLE') {
+      return { ok: false, reason: `conversation_active:${rs}` };
+    }
+  } catch {
+    // LS unavailable: proceed to CDP checks (which still enforce route + empty input)
+  }
+
+  return { ok: true };
+}
+
 export async function processClaimedRequest(
   claimed,
   {
@@ -138,6 +249,7 @@ export async function processClaimedRequest(
     config,
     dispatchImpl = dispatchCompact,
     getRunStateImpl = getConversationRunState,
+    readTailImpl = readTranscriptTail,
     verifyImpl = verifyCompaction,
     fallbackImpl = runFallbackAgentApi,
     nowMs = Date.now(),
@@ -154,12 +266,38 @@ export async function processClaimedRequest(
   }
 
   const state = readSessionState(dataDir, cid);
+
+  // Phase 2: recheck idle_edge / turn_end right before taking dispatch lock
+  if (!needsResume) {
+    const recheck = await recheckNonPausingRequest(req, state, { readTailImpl, getRunStateImpl });
+    if (!recheck.ok) {
+      if (state.phase === 'TIMER' || state.timerReqId === req.id) {
+        state.phase = 'IDLE';
+        state.timerReqId = null;
+        state.timerFireAt = 0;
+        writeSessionState(dataDir, cid, state);
+      }
+      cancelRequest(dataDir, filename, { reason: recheck.reason });
+      appendDecisionLog(dataDir, {
+        cidHash: hashCid(cid),
+        hook: 'Actuator',
+        trigger: req.kind,
+        action: 'cancelled',
+        reason: recheck.reason,
+      });
+      return { status: 'cancelled', reason: recheck.reason };
+    }
+  }
+
   state.phase = 'DISPATCHING';
   state.lockOwner = req.id;
   state.lockExpiresAt = Math.max(state.lockExpiresAt || 0, nowMs + (config.verifyTimeoutSec + 60) * 1000);
   writeSessionState(dataDir, cid, state);
 
-  const idleRes = await waitForIdle(cid, { maxWaitMs: 15000, getRunStateImpl });
+  const idleRes = needsResume
+    ? await waitForIdle(cid, { maxWaitMs: 15000, getRunStateImpl })
+    : { idle: true, runState: 'RUN_STATE_IDLE' };
+
   let dispatchRes;
   if (!idleRes.idle) {
     dispatchRes = { ok: false, reason: `wait_idle_failed:${idleRes.runState}` };
@@ -178,9 +316,31 @@ export async function processClaimedRequest(
     }
   }
 
+  // Non-pausing triggers (idle_edge / turn_end) immediately yield if the user is typing or active
+  if (!dispatchRes.ok && !needsResume && isUserBusyReason(dispatchRes.reason)) {
+    const latest = readSessionState(dataDir, cid);
+    latest.phase = 'IDLE';
+    latest.lockOwner = null;
+    latest.lockExpiresAt = 0;
+    latest.timerReqId = null;
+    latest.timerFireAt = 0;
+    writeSessionState(dataDir, cid, latest);
+
+    cancelRequest(dataDir, filename, { reason: dispatchRes.reason });
+    appendDecisionLog(dataDir, {
+      cidHash: hashCid(cid),
+      hook: 'Actuator',
+      trigger: req.kind,
+      action: 'cancelled',
+      reason: dispatchRes.reason,
+    });
+    return { status: 'cancelled', reason: dispatchRes.reason };
+  }
+
   if (dispatchRes.ok) {
     const verifyRes = await verifyImpl(req, {
       verifyTimeoutMs: (config.verifyTimeoutSec ?? 180) * 1000,
+      readTailImpl,
     });
     if (verifyRes.verified) {
       const latest = readSessionState(dataDir, cid);
@@ -189,6 +349,8 @@ export async function processClaimedRequest(
       latest.phase = 'IDLE';
       latest.lockOwner = null;
       latest.lockExpiresAt = 0;
+      latest.timerReqId = null;
+      latest.timerFireAt = 0;
       writeSessionState(dataDir, cid, latest);
 
       completeRequest(dataDir, filename, { dispatch: dispatchRes, verify: verifyRes });
@@ -207,8 +369,16 @@ export async function processClaimedRequest(
   }
 
   // Retry if attempts remain and before hard deadline
-  const maxRetries = Number.isFinite(config.maxRetries) ? config.maxRetries : 1;
-  if ((req.attempt || 0) < maxRetries && Date.now() < (req.deadlineAt || Infinity)) {
+  const baseMaxRetries = Number.isFinite(config.maxRetries) ? config.maxRetries : 1;
+  const allowedRetries = needsResume ? baseMaxRetries : Math.min(1, baseMaxRetries);
+  if ((req.attempt || 0) < allowedRetries && nowMs < (req.deadlineAt || Infinity)) {
+    if (!needsResume) {
+      const retryState = readSessionState(dataDir, cid);
+      retryState.phase = req.kind === 'idle_edge' ? 'TIMER' : 'IDLE';
+      retryState.lockOwner = null;
+      retryState.lockExpiresAt = 0;
+      writeSessionState(dataDir, cid, retryState);
+    }
     requeueRequest(dataDir, filename, { ...req, attempt: (req.attempt || 0) + 1 });
     appendDecisionLog(dataDir, {
       cidHash: hashCid(cid),
@@ -226,6 +396,8 @@ export async function processClaimedRequest(
   finalState.phase = 'IDLE';
   finalState.lockOwner = null;
   finalState.lockExpiresAt = 0;
+  finalState.timerReqId = null;
+  finalState.timerFireAt = 0;
   writeSessionState(dataDir, cid, finalState);
 
   let fallbackRes = null;
@@ -244,10 +416,65 @@ export async function processClaimedRequest(
   return { status: 'failed', reason: dispatchRes.reason, fallbackRes };
 }
 
+/**
+ * Run one prioritized actuator tick:
+ * - Skips future-scheduled idle_edge requests without unnecessary file churn
+ * - Processes pausing triggers (pre_turn / mid_task) before turn_end / idle_edge
+ */
+export async function runActuatorTick({
+  dataDir,
+  config,
+  nowMs = Date.now(),
+  dispatchImpl = dispatchCompact,
+  getRunStateImpl = getConversationRunState,
+  readTailImpl = readTranscriptTail,
+  verifyImpl = verifyCompaction,
+  fallbackImpl = runFallbackAgentApi,
+}) {
+  if (!config || config.mode === 'off') return [];
+
+  const ready = [];
+  for (const filename of listPendingFiles(dataDir)) {
+    const payload = readPendingPayload(dataDir, filename);
+    if (!payload) continue;
+    if (Number.isFinite(payload.fireAt) && nowMs < payload.fireAt) {
+      continue;
+    }
+    ready.push({ filename, payload });
+  }
+
+  ready.sort((a, b) => {
+    const pa = KIND_PRIORITY[a.payload.kind] ?? 9;
+    const pb = KIND_PRIORITY[b.payload.kind] ?? 9;
+    if (pa !== pb) return pa - pb;
+    return (a.payload.createdAt || 0) - (b.payload.createdAt || 0);
+  });
+
+  const results = [];
+  for (const item of ready) {
+    const claimed = claimRequest(dataDir, item.filename);
+    if (!claimed) continue;
+    const res = await processClaimedRequest(claimed, {
+      dataDir,
+      config,
+      nowMs,
+      dispatchImpl,
+      getRunStateImpl,
+      readTailImpl,
+      verifyImpl,
+      fallbackImpl,
+    });
+    results.push({ id: claimed.payload.id, kind: claimed.payload.kind, ...res });
+  }
+  return results;
+}
+
 async function runDaemon() {
   const dataDir = resolveDataDir(process.env);
   recoverProcessing(dataDir);
+  recoverStaleSessions(dataDir);
   let busy = false;
+  let tickCount = 0;
 
   const tick = async () => {
     if (busy) return;
@@ -255,12 +482,11 @@ async function runDaemon() {
     try {
       const config = loadConfig(dataDir, process.env);
       if (config.mode === 'off') return;
-      const files = listPendingFiles(dataDir);
-      for (const f of files) {
-        const claimed = claimRequest(dataDir, f);
-        if (!claimed) continue;
-        await processClaimedRequest(claimed, { dataDir, config });
+      tickCount++;
+      if (tickCount % 60 === 0) {
+        recoverStaleSessions(dataDir);
       }
+      await runActuatorTick({ dataDir, config });
     } catch {
       // Keep sidecar alive across transient errors
     } finally {
