@@ -107,10 +107,11 @@ export function validatePackage(repoRoot = DEFAULT_REPO_ROOT) {
           errors.push(`hooks.json missing ${ev} registration`);
         } else {
           for (const h of pluginHooks[ev]) {
-            const parts = String(h.command || '').trim().split(/\s+/);
-            const scriptRel = parts[1];
-            if (!scriptRel || !fs.existsSync(path.join(repoRoot, scriptRel))) {
-              errors.push(`Hook ${ev} script not found: ${h.command}`);
+            const cmd = String(h.command || '').trim();
+            const expectedScript = ev === 'PreInvocation' ? 'hooks/pre-invocation.mjs' : 'hooks/stop.mjs';
+            const expectedBase = path.posix.basename(expectedScript);
+            if (!cmd.includes(expectedBase) || !fs.existsSync(path.join(repoRoot, expectedScript))) {
+              errors.push(`Hook ${ev} script not found or mismatched: ${cmd}`);
             }
           }
         }
@@ -176,14 +177,16 @@ export function validatePackage(repoRoot = DEFAULT_REPO_ROOT) {
   };
 }
 
-export function buildDistPackage(repoRoot = DEFAULT_REPO_ROOT, outDir) {
+export function buildDistPackage(repoRoot = DEFAULT_REPO_ROOT, outDir, { clean = true } = {}) {
   if (!outDir) throw new Error('outDir is required');
   const check = validatePackage(repoRoot);
   if (!check.ok) {
     return { ok: false, check, outDir };
   }
 
-  fs.rmSync(outDir, { recursive: true, force: true });
+  if (clean) {
+    fs.rmSync(outDir, { recursive: true, force: true });
+  }
   fs.mkdirSync(outDir, { recursive: true });
 
   for (const rel of check.files) {

@@ -353,4 +353,60 @@ describe('hooks E2E subprocess contract', () => {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  it('executes hooks.json shell commands cleanly from an unrelated cwd via PLUGIN_ROOT', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-sc-hook-sh-'));
+    const trPath = path.join(tmp, 'tr.jsonl');
+    fs.writeFileSync(
+      trPath,
+      JSON.stringify({
+        step_index: 1,
+        source: 'USER_EXPLICIT',
+        type: 'USER_INPUT',
+        status: 'DONE',
+        created_at: new Date().toISOString(),
+        content: 'hello',
+      }) + '\n',
+      'utf8'
+    );
+
+    try {
+      const hooks = JSON.parse(fs.readFileSync(path.resolve('hooks.json'), 'utf8'));
+      const preCmd = hooks['agy-smart-compact'].PreInvocation[0].command;
+      const stopCmd = hooks['agy-smart-compact'].Stop[0].command;
+
+      const rPre = spawnSync(preCmd, {
+        shell: true,
+        cwd: tmp, // unrelated workspace cwd
+        input: JSON.stringify({
+          conversationId: 'sh-cid-1',
+          transcriptPath: trPath,
+          invocationNum: 0,
+          lastUserInput: 'hello',
+        }),
+        encoding: 'utf8',
+        env: { ...process.env, PLUGIN_ROOT: path.resolve('.'), PLUGIN_DATA: tmp },
+      });
+      assert.equal(rPre.status, 0, `stderr: ${rPre.stderr}`);
+      assert.deepEqual(JSON.parse(rPre.stdout.trim()), {});
+      assert.ok(fs.existsSync(path.join(tmp, 'state', 'sh-cid-1.json')));
+
+      const rStop = spawnSync(stopCmd, {
+        shell: true,
+        cwd: tmp,
+        input: JSON.stringify({
+          conversationId: 'sh-cid-1',
+          transcriptPath: trPath,
+          terminationReason: 'NO_TOOL_CALL',
+          fullyIdle: true,
+        }),
+        encoding: 'utf8',
+        env: { ...process.env, PLUGIN_ROOT: path.resolve('.'), PLUGIN_DATA: tmp },
+      });
+      assert.equal(rStop.status, 0, `stderr: ${rStop.stderr}`);
+      assert.deepEqual(JSON.parse(rStop.stdout.trim()), {});
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });
