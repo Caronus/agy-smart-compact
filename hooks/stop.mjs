@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isTranscriptUnchanged, runHook } from './_run.mjs';
+import { recordCompactionSample } from '../core/calibration.mjs';
 import { buildCompactMessage } from '../core/message-builder.mjs';
 import { loadLearnedBehavior, loadLearnedModels, resolveModelProfile } from '../core/model-profiles.mjs';
 import { evaluateStop } from '../core/policy.mjs';
@@ -61,6 +62,21 @@ export function handleStop(input, { dataDir, config, nowMs = Date.now() }) {
   }
 
   if (telemetry.compactionDetected) {
+    const wasPluginDispatch = state.phase === 'DISPATCHING' || state.phase === 'PAUSED';
+    if (!wasPluginDispatch && state.contextTokens >= 50000) {
+      try {
+        recordCompactionSample(dataDir, {
+          model: modelName,
+          preTokens: state.contextTokens,
+          postTokens: telemetry.n,
+          checkpointHs: telemetry.lastCheckpointHs,
+          isHostAuto: !telemetry.lastUserInputIsCompact,
+          nowMs,
+        });
+      } catch {
+        // Best-effort online calibration
+      }
+    }
     nextState.lastCompactionAt = telemetry.lastEventAt || nowMs;
     nextState.lastCompactionTokens = telemetry.n;
     nextState.phase = 'IDLE';

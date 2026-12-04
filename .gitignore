@@ -6,4 +6,5 @@ Thumbs.db
 .env
 .env.*
 spikes/output/
+dist/
 *.local.json

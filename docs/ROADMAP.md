@@ -97,20 +97,20 @@ flowchart LR
 
 ---
 
-## Phase 3：可选增强（MVP 之后，按需排期）
+## Phase 3：可选增强（已完成高价值项；其余按需排期）
 
-- [ ] **状态锚点（D8）**：评估前两阶段实际压缩质量后，决定是否增加持久锚点文件与压缩后一次性 `systemMessage` 注入。
-- [ ] **状态界面**：基于独立 Shadow DOM 或 Sidecar 页面展示实时 $N$、$h$、$H$ 进度条与压缩历史，与 `agy-capsule` 隔离共存。
-- [ ] **多宿主驱动扩展**：实现 `acp` 驱动以支持 Antigravity CLI。
-- [ ] **在线校准持久化**：根据运行期实测持续更新 `learned/models.json` 中的 $H$、$h_s$ 与 $S/N$。
+- [x] **在线校准持久化**：实现 `core/calibration.mjs`（EMA 更新 `learned/models.json` 的 $H$、$h_s$、$S/N$ 与 `learned/behavior.json` 的 $p_c$，并接入 `actuator.mjs` / `hooks/stop.mjs` / `hooks/pre-invocation.mjs`）及正式化冷启动扫描 `scripts/scan-history.mjs`。
+- [x] **诊断与只读状态视图（零 DOM 侵入）**：实现 `scripts/doctor.mjs` 环境自检与 `scripts/status.mjs` 脱敏运行态面板，100% 与 `agy-capsule` 隔离共存（暂不向宿主 DOM 注入 Shadow DOM）。
+- [ ] **状态锚点（D8，延后）**：待实机挂载观察压缩保留质量后再按需评估。
+- [ ] **多宿主驱动扩展（`acp`，延后）**：当前聚焦 Antigravity 桌面端，保持驱动边界解耦预留。
 
 ---
 
 ## Phase 4：文档完善与发布
 
-- [ ] 补全中英文 `README.md` / `README.zh-CN.md` 使用与排障指南。
-- [ ] 清理临时调试脚本，输出版本发布清单与权限审查说明。
-- [ ] 按 Antigravity 插件规范完成打包与分发验证。
+- [x] 补全中英文 `README.md` / `README.zh-CN.md` 使用与排障指南，并补充 MIT `LICENSE`。
+- [x] 输出版本发布清单与权限审查说明（`docs/RELEASE.md`），`.gitignore` 排除 `spikes/output/` 与 `dist/`。
+- [x] 实现插件打包与规范校验脚本 `scripts/pack-check.mjs`（校验清单、零依赖、D12 Hook 约束、静态隐私扫描，支持 `--out dist/agy-smart-compact` 输出干净分发包）。
 
 ---
 

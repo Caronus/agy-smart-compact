@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { recordCompactionSample } from '../../core/calibration.mjs';
 import { dispatchCompact, getConversationRunState } from '../../core/cdp-client.mjs';
 import { loadConfig, resolveDataDir } from '../../core/config.mjs';
 import {
@@ -354,6 +355,18 @@ export async function processClaimedRequest(
       writeSessionState(dataDir, cid, latest);
 
       completeRequest(dataDir, filename, { dispatch: dispatchRes, verify: verifyRes });
+      try {
+        recordCompactionSample(dataDir, {
+          model: req.model || latest.model,
+          preTokens: req.contextTokens,
+          postTokens: verifyRes.postTokens || 0,
+          checkpointHs: verifyRes.checkpointHs,
+          isHostAuto: false,
+          nowMs: Date.now(),
+        });
+      } catch {
+        // Calibration is best-effort and must never fail actuation
+      }
       appendDecisionLog(dataDir, {
         cidHash: hashCid(cid),
         hook: 'Actuator',

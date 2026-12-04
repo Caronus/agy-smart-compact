@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isTranscriptUnchanged, runHook } from './_run.mjs';
+import { recordBehaviorSample, recordCompactionSample } from '../core/calibration.mjs';
 import { formatPauseNotice } from '../core/i18n.mjs';
 import { buildCompactMessage, buildFallbackMessage } from '../core/message-builder.mjs';
 import { loadLearnedModels, resolveModelProfile } from '../core/model-profiles.mjs';
@@ -64,6 +65,21 @@ export function handlePreInvocation(input, { dataDir, config, nowMs = Date.now()
 
   // Sync compaction detection if a checkpoint occurred before this invocation
   if (telemetry.compactionDetected) {
+    const wasPluginDispatch = state.phase === 'DISPATCHING' || state.phase === 'PAUSED';
+    if (!wasPluginDispatch && state.contextTokens >= 50000) {
+      try {
+        recordCompactionSample(dataDir, {
+          model: modelName,
+          preTokens: state.contextTokens,
+          postTokens: telemetry.n,
+          checkpointHs: telemetry.lastCheckpointHs,
+          isHostAuto: !telemetry.lastUserInputIsCompact,
+          nowMs,
+        });
+      } catch {
+        // Best-effort online calibration
+      }
+    }
     state.lastCompactionAt = telemetry.lastEventAt || nowMs;
     state.lastCompactionTokens = telemetry.n;
     state.phase = 'IDLE';
@@ -71,6 +87,26 @@ export function handlePreInvocation(input, { dataDir, config, nowMs = Date.now()
     state.lockExpiresAt = 0;
     state.timerReqId = null;
     state.timerFireAt = 0;
+  }
+
+  // Record behavior sample when a high-context user returns after TTL expiry
+  if (
+    invNum === 0 &&
+    telemetry.lastStepIsUserInput &&
+    !telemetry.lastUserInputIsCompact &&
+    state.contextTokens >= profile.thresholds.pre &&
+    state.lastStepAt > 0 &&
+    (nowMs - state.lastStepAt) / 1000 > profile.ttlSec
+  ) {
+    try {
+      recordBehaviorSample(dataDir, {
+        continuedAfterTtl: true,
+        defaultPc: config.idleEdge?.defaultContinueProb ?? 0.5,
+        nowMs,
+      });
+    } catch {
+      // Best-effort online calibration
+    }
   }
 
   const decision = evaluatePreInvocation({

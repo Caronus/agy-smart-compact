@@ -9,6 +9,10 @@
   },
   "scripts": {
     "test": "node --test",
+    "doctor": "node scripts/doctor.mjs",
+    "status": "node scripts/status.mjs",
+    "scan-history": "node scripts/scan-history.mjs",
+    "pack-check": "node scripts/pack-check.mjs",
     "link-dev": "node scripts/link-dev.mjs",
     "shortcut": "node scripts/create-shortcut.mjs",
     "replay": "node scripts/replay.mjs"
