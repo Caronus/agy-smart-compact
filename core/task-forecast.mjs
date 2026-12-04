@@ -13,7 +13,10 @@ const ACTION_INTENT_RE =
   /(写|改|修|删|跑|运行|测试|提交|推送|启动|执行|安装|同步|创建|新增|开始|继续|进行|补全|排查|调试|清理|整理|部署|\bbuild\b|\bfix\b|\bedit\b|\brun\b|\btest\b|\bpush\b|\bcommit\b|\bstart\b|\bcreate\b|\badd\b|\bupdate\b|\bdeploy\b|\bdebug\b|\bcontinue\b)/i;
 
 const QUESTION_INTENT_RE =
-  /([?？]|什么|怎么|如何|为什么|能否|可以吗|是否|是不是|指的是|区别|解释|讲讲|看看|需要.*吗|\bwhat\b|\bwhy\b|\bhow\b|\bdoes\b|\bexplain\b|\bmean\b)/i;
+  /([?？]|什么|怎么|如何|为什么|为啥|呢\s*[?？]?$|吗\s*[?？]?$|在哪|哪里|哪儿|哪个|多少|几个|能否|可以吗|是否|是不是|指的是|区别|解释|讲讲|看看|需要.*吗|\bwhat\b|\bwhy\b|\bhow\b|\bwhere\b|\bwhich\b|\bdoes\b|\bexplain\b|\bmean\b)/i;
+
+const REQUEST_TO_ACT_RE =
+  /(帮我|请帮|请把|请直接|请先|请[你您]|麻烦|顺便|能不能帮|可不可以帮|可以帮|能否帮|\bplease\b|\bcan you\b|\bcould you\b|\bhelp me\b)/i;
 
 export function updateInvocationsEma(prevEma, observedInvocations) {
   const obs = Number(observedInvocations);
@@ -40,16 +43,24 @@ export function forecastRemainingCalls({ invocationsEma, userInput = '' } = {}) 
 
   const isComplex = COMPLEX_INTENT_RE.test(text);
   const isAction = ACTION_INTENT_RE.test(text);
+  const isQuestion = QUESTION_INTENT_RE.test(text);
+  const isRequestToAct = isAction && REQUEST_TO_ACT_RE.test(text);
 
-  // Downscale short non-action questions & tiny conversational replies (e.g. "ok", "什么是X？")
-  // so high-EMA coding sessions do not prematurely compact before a 1-2 call Q&A turn.
-  if (!isComplex && !isAction) {
-    if (text.length === 0 || text.length <= 20) {
-      return Math.max(1, Math.min(2, Math.round(base * 0.25)));
+  // Downscale short pure information questions (even if they quote nouns containing action
+  // verbs, e.g. "你说的执行口径呢？", "测试结果为什么是0？") unless the user is explicitly
+  // requesting an action or complex task.
+  if (!isComplex && !isRequestToAct && isQuestion) {
+    if (text.length <= 25) {
+      return 1;
     }
-    if (text.length <= 60 && QUESTION_INTENT_RE.test(text)) {
-      return Math.max(1, Math.min(3, Math.round(base * 0.3)));
+    if (text.length <= 60) {
+      return Math.max(1, Math.min(2, Math.round(base * 0.2)));
     }
+  }
+
+  // Downscale tiny non-action conversational replies (e.g. "ok", "好的", "")
+  if (!isComplex && !isAction && (text.length === 0 || text.length <= 20)) {
+    return Math.max(1, Math.min(2, Math.round(base * 0.25)));
   }
 
   let factor = 1.0;

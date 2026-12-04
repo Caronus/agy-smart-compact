@@ -106,9 +106,19 @@ describe('task-forecast', () => {
     // Short pure questions & tiny conversational replies are downscaled to avoid premature compaction
     assert.ok(forecastRemainingCalls({ invocationsEma: 12, userInput: 'ok' }) <= 2);
     assert.ok(forecastRemainingCalls({ invocationsEma: 12, userInput: '' }) <= 2);
-    assert.ok(forecastRemainingCalls({ invocationsEma: 12, userInput: 'hostThreshold指的是什么？' }) <= 3);
-    assert.ok(forecastRemainingCalls({ invocationsEma: 12, userInput: '详细教我如何查看observe的记录？' }) <= 3);
-    // Action commands keep full forecast
+    assert.ok(forecastRemainingCalls({ invocationsEma: 12, userInput: 'hostThreshold指的是什么？' }) <= 2);
+    assert.ok(forecastRemainingCalls({ invocationsEma: 12, userInput: '详细教我如何查看observe的记录？' }) <= 2);
+    // Short questions quoting nouns that contain action verbs (e.g. "执行口径", "运行逻辑", "安装路径")
+    assert.equal(forecastRemainingCalls({ invocationsEma: 20, userInput: '你说的执行口径呢？' }), 1);
+    assert.equal(forecastRemainingCalls({ invocationsEma: 20, userInput: '这个运行逻辑和安装路径有什么区别？' }), 1);
+    assert.ok(
+      forecastRemainingCalls({
+        invocationsEma: 20,
+        userInput: '这个配置文件里刚才修改后的测试阈值和默认策略到底有什么区别呢？',
+      }) <= 2
+    );
+    // Polite action requests & imperative action commands keep full forecast
+    assert.equal(forecastRemainingCalls({ invocationsEma: 20, userInput: '请帮我执行并提交这个改动吗？' }), 20);
     assert.equal(forecastRemainingCalls({ invocationsEma: 10, userInput: '直接把Phase2写完，开始' }), 10);
   });
 });
