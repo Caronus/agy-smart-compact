@@ -1,6 +1,6 @@
 # agy-smart-compact 实施路线图（Roadmap）
 
-> 预计核心 MVP（Phase 0–2）开发与验证工期合计约 **5.5 – 6.5 个工作日**（不含可选的 Phase 3 与 Phase 4；若包含全部前期对齐与缓冲，整体约 7–9 个工作日）。当前处于规划待审批状态，尚未进入 Phase 0。
+> 预计核心 MVP（Phase 0–2）开发与验证工期合计约 **6 – 7 个工作日**（不含可选的 Phase 3 与 Phase 4；若包含全部前期对齐与缓冲，整体约 7.5–9.5 个工作日）。当前处于规划待审批状态，尚未进入 Phase 0。
 
 ---
 
@@ -11,7 +11,7 @@ flowchart LR
     P0["Phase 0: 技术验证 Spike (~1.5d)"] --> G{"S1 CDP 通路通过?"}
     G -- "是" --> P1["Phase 1: Core + pre_turn 全自动 (~2-3d)"]
     G -- "否" --> R["退回重新规划"]
-    P1 --> P2["Phase 2: mid_task + 兜底续跑 + turn_end 应急 (~2d)"]
+    P1 --> P2["Phase 2: mid_task + idle_edge + 兜底续跑 + turn_end 应急 (~2.5d)"]
     P2 --> P3["Phase 3 (可选): 锚点 / 状态 UI / ACP"]
     P3 --> P4["Phase 4: 文档完善与打包发布"]
 ```
@@ -28,20 +28,21 @@ flowchart LR
 - [ ] **S4**：采集压缩后 transcript 步骤形态、$h_s$、$S/N$、耗时与 `cache_write` 归属。
 - [ ] **S5**：核对 Sidecar 环境变量、共享数据目录及 `agentapi send-message` 普通文本唤醒能力。
 - [ ] **S6**：验证多窗口/后台会话下的 `conversationId` 识别、路由与零焦点抢占。
-- [ ] **S7**：沙箱外只读扫描历史 `transcript.jsonl`（约 829 个会话目录，仅提取数值），学习各模型宿主阈值 $H$。
+- [ ] **S7**：沙箱外只读扫描历史 `transcript.jsonl`（约 829 个会话目录，仅提取数值），学习各模型宿主阈值 $H$ 及 TTL 后继续概率 $p_c$。
 - [ ] **S8**：Windows 冷启动 Hook 100 次压测，确认延迟 p95 < 200ms。
 - [ ] **S9**：整理 `transcript.jsonl` 中后台任务与子代理活跃状态的判定规则。
 - [ ] **S10**：确认宿主自动压缩相对 `PreInvocation` 的发生时机。
+- [ ] **S11**：实测 `idle_edge`（$\text{TTL} - 45\text{s}$）热压缩命中率与输入竞态行为。
 
 **交付物**
 
 - `spikes/` 一次性验证脚本
 - 更新完成的 `docs/SPIKES.md`（结论 + 证据 + 汇总表）
-- 初始 `learned/models.json` 基线（S7 产出）
+- 初始 `learned/models.json` 与 `learned/behavior.json` 基线（S7 产出）
 
 **验收标准**
 
-- S1–S10 全部有明确「通过 / 失败回退」书面结论；
+- S1–S11 全部有明确「通过 / 失败回退」书面结论；
 - S1 必须通过方可进入 Phase 1；S8 p95 < 200ms。
 
 ---
@@ -71,25 +72,28 @@ flowchart LR
 
 ---
 
-## Phase 2：`mid_task` + `agentapi` 兜底续跑 + `turn_end` 应急模式（约 2 天）
+## Phase 2：`mid_task` + `idle_edge` + `agentapi` 兜底续跑 + `turn_end` 应急模式（约 2.5 天）
 
 **任务清单**
 
 - [ ] 在 `hooks/pre-invocation.mjs` 中完善并启用 `mid_task`（0.85H + S9 活跃任务门控）。
+- [ ] 实现 `idle_edge`：`hooks/stop.mjs` 布防 + `actuator.mjs` 计时器管理、到点复核与 `core/cost-model.mjs` 期望收益 $E$ 计算。
 - [ ] 完善 `actuator.mjs` 的暂停态接管、单行续跑消息派发、失败重试与 `agentapi send-message` 普通文本兜底逻辑。
 - [ ] 根据 S10 结论在 `hooks/stop.mjs` 中实现 `turn_end` 应急模式（$N \ge 0.95H$，默认关闭）。
-- [ ] 补齐 `mid_task` / `turn_end` 状态机分支与异常恢复单元测试。
+- [ ] 补齐 `mid_task` / `idle_edge` / `turn_end` 状态机分支与异常恢复单元测试。
 
 **交付物**
 
-- 完整的全自动多触发器 MVP 插件（`pre_turn` 主力 + `mid_task` 安全网 + `turn_end` 应急）
+- 完整的全自动多触发器 MVP 插件（`idle_edge` 条件优先 + `pre_turn` 主力兜底 + `mid_task` 安全网 + `turn_end` 应急）
 
 **验收标准**
 
 1. `mid_task` 在存在活跃后台命令或子代理时 0 次误触发；在安全边界触发后能够无缝从中断处续跑；
-2. 人为注入 CDP 端口不可达/选择器失配故障，验证 `agentapi` 兜底续跑成功率 **100%**，会话不卡死；
-3. `triggers.turnEnd=false` 时 `Stop` 不产生任何压缩请求；开启应急模式时仅在 $N \ge 0.95H$ 且输入框为空时触发；
-4. 实机压测误投其他会话 0 次。
+2. 用户在 `fireAt` 前返回时 **100%** 取消 `idle_edge` 布防；
+3. `idle_edge` 压缩请求命中率与 S11 基线一致，10 次中误发 **0 次**（输入框非空或会话不匹配时不派发）；
+4. 人为注入 CDP 端口不可达/选择器失配故障，验证 `agentapi` 兜底续跑成功率 **100%**，会话不卡死；
+5. `triggers.turnEnd=false` 时 `Stop` 不产生任何压缩请求；开启应急模式时仅在 $N \ge 0.95H$ 且输入框为空时触发；
+6. 实机压测误投其他会话 0 次。
 
 ---
 
@@ -133,4 +137,6 @@ flowchart LR
 | Hook 冷启动过慢拖累工具循环 | 低 | 中 | 零运行时依赖、尾部有界读取、1.5s 软超时保护与 Phase 0 S8 基准卡点 |
 | 宿主阈值 $H$ 估计偏高导致来不及抢跑 | 中 | 中 | S7 从大样本实测学习，`mid_task` 设 `0.85H` 安全裕度，且允许用户按模型覆盖 |
 | 宿主在 `PreInvocation` 之前自动压缩导致 `pre_turn` 抢跑失败 | 中 | 中 | S10 验证时序；必要时启用 `turn_end` 应急模式并下调 `mid_task` 门槛 |
+| 实际 TTL 短于估计导致热压缩变冷 | 中 | 中 | S7/S11 实测 TTL，`marginSec` 可调；即使变冷成本也不比 `pre_turn` 差（仅损失不再继续场景） |
+| 用户恰在临界点返回发生竞态 | 低 | 中 | 到点复核无新步骤 + CDP 判空 + S11 实测宿主排队行为 |
 | `transcript.jsonl` 字段随宿主更新发生变化 | 中 | 中 | 字段探测与版本兼容解析，解析异常时静默降级输出 `{}` |

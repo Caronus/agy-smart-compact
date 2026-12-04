@@ -135,7 +135,7 @@ $$B = \hat{k}\Delta - C_{cmp}$$
 
 ### 4.3 长任务前 vs 结束后：算例与结论
 
-**结论：推荐在长任务开始前自动压缩；任务后压缩默认不做，仅在宿主会抢在 `PreInvocation` 之前自动压缩时作为应急（见 S10）。**
+**结论：推荐：若实测 $h_s$ 高，优先在回合结束后、TTL 临界点做热压缩（`idle_edge`）；否则在长任务开始前压缩（`pre_turn`）。**
 
 假设场景：$N = 200\text{k}$、$S = 25\text{k}$、$O = 4\text{k}$、$r = 5$、$d = 0.90$、$h = 0.95$，即将执行一个包含 40 次模型调用的长任务（$\hat{k} = 40$）：
 
@@ -161,35 +161,40 @@ $$B = \hat{k}\Delta - C_{cmp}$$
 3. **复杂意图关键词加权**：命中 `实现 | 重构 | 迁移 | 批量 | 全部 | 修复所有 | implement | refactor | migrate | all` 之一，乘以 `1.5`。
 4. **上界钳位**：$\hat{k} = \min(60, \text{round}(\text{base} \times \text{factors}))$。
 
-### 4.5 为什么默认不在任务后压缩
+### 4.5 任务后压缩：立即压缩 vs TTL 临界热压缩
 
-`fullyIdle` 只说明 agent 这一轮活干完了，并不能证明用户不会再继续同一会话——很多时候用户只是在思考或审阅改动。按同一任务间隙比较三种后续行为：
+> **更正说明**：v0.2 早期版本低估了热压缩的优势——在「TTL 后回来继续」情景下，任务后热压缩的正确额外成本应为 $O r + S - N h_s d$（而非 $N(h-h_s)d + Or + S$），因为缓存还热时摘要请求本身只付 $N(1-h_s d)$，而等用户回来时冷读的只是缩减后的 $S$。
 
-| 用户后续行为 | 任务后压缩的成本 | 任务前压缩的成本 | 比较 |
+以「不压缩」为基准、在 $h_s \approx h$ 时重新比较三种后续行为：
+
+| 用户后续行为 | 任务后热压缩（额外成本） | 任务前冷压缩（额外成本） | 胜出 |
 | :--- | :--- | :--- | :--- |
-| 不再继续（或很久后另开会话） | 白付 $N(h - h_s)d + O r + S$ | 0 | 任务前严格更省 |
-| 在缓存过期（TTL）前回来继续 | $N(h - h_s)d + O r + S$ | 相同 | 成本一致，但任务前已知新任务内容 |
-| 在缓存过期（TTL）后回来继续（常见） | $N(h - h_s)d + O r + S$ | 约 $O r + S$（反正要全价重填 $N$） | 任务前不差；$h_s$ 偏低时明显更省 |
+| 不再继续（或很久后另开会话） | 白付约 $N(1 - h_s d) + O r \approx 49\text{k}$ | 0 | 任务前 |
+| 在缓存过期（TTL）前回来继续 | 约 $N(1 - h_s d) + O r + S$ | 基本相同 | 打平（热压缩省等待） |
+| 在缓存过期（TTL）后回来继续 | 比任务前少付约 $N h_s d \approx 171\text{k}$ | 基准（约 $O r + S$） | **任务后热压缩** |
 
-此外，任务后自动压缩还有 4 个额外缺陷：
-1. **丢失追问细节**：回合刚结束时，用户常会追问某一步的具体修改原因，此时刚压成摘要会丢失局部细节。
-2. **输入竞态**：CDP 判空只能保证派发瞬间输入框为空，压缩耗时数十秒期间用户仍可能开始输入或提交。
-3. **缺少下一任务信息**：回合结束时无法获知下一条指令，既无法估算 $\hat{k}$，也无法让续跑消息携带新任务原文。
-4. **与前置触发重复**：下一轮开始时 `pre_turn` 会对同一个 $N$ 重新评估，任务中途亦有 `mid_task`（0.85H）兜底。
+尽管热压缩在成本上占优，回合结束后**立即**压缩仍有两项现实缺陷：一是容易丢失用户紧接着追问细节所需的上下文；二是压缩耗时数十秒期间存在用户输入竞态。因此本插件不在 `Stop` 时立即派发，而是在 **TTL 临界点**（默认 `lastStepAt + TTL - 45s`）触发 `idle_edge`：4 分多钟未追问通常意味着不会立刻追问局部细节，且压缩耗时藏在用户离开期间。
 
-综合成本模型与交互体验，`pre_turn` 相比任务后压缩弱占优（且用户已接受任务前等待，任务后「隐藏压缩耗时」的唯一优势不再成立），因此将 `turn_end` 默认关闭，仅在 S10 证实宿主会抢在 `PreInvocation` 前自动压缩时作为应急通道启用。
+以「不压缩」为基准（保守忽略后续多轮节省），`idle_edge` 收益 $G$、误判损失 $L$ 与期望收益 $E$ 为：
+
+$$G = N h_s d - O r - S,\quad L = N(1 - h_s d) + O r,\quad E = p_c G - (1 - p_c) L$$
+
+其中 $p_c$ 为「高上下文回合结束后，空闲超过 TTL 仍在同一会话继续的概率」，由 S7 历史扫描统计并写入 `learned/behavior.json`（未学习前默认 `0.5`）。代入算例（$N = 200\text{k}$、$h_s d = 0.85$、$O = 4\text{k}$、$r = 5$、$S = 25\text{k}$）：$G \approx 126\text{k}$、$L \approx 49\text{k}$，盈亏平衡点仅需 $p_c \approx 28\%$。
+
+**关键前提**：若实测 $h_s$ 偏低（未达到 `idleEdge.minHs = 0.7`），热启动不再带来明显成本优势，`idle_edge` 自动不发动，回退由 `pre_turn` 主导。
 
 ---
 
 ## 5. 自动触发策略与状态机
 
-### 5.1 三类触发器
+### 5.1 触发器
 
 所有比例阈值均相对于当前模型的学习宿主阈值 $H$ 计算，并夹在 `[16,000, 2,000,000]` tokens 区间内：
 
 | 触发器 | 角色 | Hook 挂载点 | 触发条件 | 动作与续跑消息 |
 | :--- | :--- | :--- | :--- | :--- |
-| **`pre_turn`** | **默认主力** | `PreInvocation` (`invocationNum == 0`) | $N \ge 0.50H$ 且成本收益 $B > 0$；**或** $N + \hat{k} \times g_{avg} \ge 0.85H$（$g_{avg}$ 为近期每次调用平均上下文增量） | 写入队列 → 注入 `user_markdown` 提示 → `terminationBehavior: "terminate"` → CDP 派发 `/compact <原文续跑>` |
+| **`idle_edge`** | **条件满足时优先** | `Stop` 布防 + Sidecar 计时器 | **布防**：`Stop` (`NO_TOOL_CALL` 且 `fullyIdle == true`) 且 $N \ge 0.50H$（`TERMINAL_CUSTOM_HOOK` 不布防），写入 `fireAt = lastStepAt + TTL - marginSec`（默认提前 45s，`TTL - marginSec < 60s` 时不布防；同一 `cid` 新布防替换旧布防）。**到点复核**：无新步骤、CDP 确认输入框为空/会话匹配/UI 空闲、$N \ge 0.50H$、$h_s \ge 0.7$、冷却满足且布防后未压缩、期望收益 $E > 0$ | Sidecar 派发纯 `/compact`（不追加续跑消息） |
+| **`pre_turn`** | **主力兜底** | `PreInvocation` (`invocationNum == 0`) | $N \ge 0.50H$ 且成本收益 $B > 0$；**或** $N + \hat{k} \times g_{avg} \ge 0.85H$（$g_{avg}$ 为近期每次调用平均上下文增量） | 写入队列 → 注入 `user_markdown` 提示 → `terminationBehavior: "terminate"` → CDP 派发 `/compact <原文续跑>` |
 | **`mid_task`** | **安全网** | `PreInvocation` (`invocationNum > 0`) | $N \ge 0.85H$，**且** `transcript.jsonl` 显示当前无运行中的后台命令或子代理（S9 规则；无法确定时不触发） | 写入队列 → 注入 `user_markdown` 提示 → `terminationBehavior: "terminate"` → CDP 派发 `/compact <中断续跑>` |
 | **`turn_end`** | **应急（默认关闭，`triggers.turnEnd=false`）** | `Stop` (`terminationReason == "NO_TOOL_CALL"` 且 `fullyIdle == true`) | 仅当 S10 证实宿主会在 `PreInvocation` 之前自动压缩时启用；`Stop` 且 `NO_TOOL_CALL` 且 `fullyIdle`，$N \ge 0.95H$，CDP 确认输入框为空 | 写入队列 → CDP 派发纯 `/compact`（不追加续跑消息） |
 
@@ -204,6 +209,8 @@ $$B = \hat{k}\Delta - C_{cmp}$$
     `/compact 请继续执行压缩前我最后一条请求（已包含在摘要中）`
 - **`mid_task` 模板**：
   `/compact 继续完成压缩前正在进行的任务，从中断处接着做，不要重复已完成的步骤。当前目标：<最近一条实质用户请求摘要，≤300 字>`
+- **`idle_edge` 模板**：
+  `/compact`
 - **`turn_end` 模板**（仅应急模式使用）：
   `/compact`
 
@@ -213,7 +220,7 @@ $$B = \hat{k}\Delta - C_{cmp}$$
 2. **每会话互斥锁**：同一 `conversationId` 同一时刻只允许一个处于活动期的压缩请求（带租约过期时间，防死锁）。
 3. **冷却与最小增量**：距上次压缩不满 `15 分钟` **或** 自上次压缩以来上下文净增长不足 `40,000 tokens`，不重复触发（`mid_task` 在逼近 `0.95H` 时可视配置放宽）。
 4. **仅顶层会话**：子代理会话不触发自动压缩（识别方式由 S9 确认）。
-5. **不变量（永不卡死）**：凡是被 `pre_turn` 或 `mid_task` 通过 `terminate` 中止的轮次，无论 CDP 成功与否，**最终必须被续跑**（CDP 失败即走 `agentapi send-message` 普通文本兜底）。
+5. **不变量（永不卡死）**：凡是被 `pre_turn` 或 `mid_task` 通过 `terminate` 中止的轮次，无论 CDP 成功与否，**最终必须被续跑**（CDP 失败即走 `agentapi send-message` 普通文本兜底）。`idle_edge` 与 `turn_end` 不中止轮次，失败只记录不续跑（`idle_edge` 失败重试 1 次后记为 `failed`；用户在计时器到点前提前返回则取消布防，交由 `pre_turn` 正常判断）。
 
 ### 5.4 状态机
 
@@ -221,6 +228,9 @@ $$B = \hat{k}\Delta - C_{cmp}$$
 stateDiagram-v2
     [*] --> OK
     OK --> WATCH: "N >= 0.50H 或 接近门槛"
+    WATCH --> TIMER: "Stop 后 idle_edge 布防"
+    TIMER --> DISPATCHING: "到达 TTL-45s 且复核通过"
+    TIMER --> OK: "用户提前返回或复核失败 (取消)"
     WATCH --> ARMED: "满足 pre_turn / mid_task / turn_end 条件"
     ARMED --> PAUSED: "pre_turn 或 mid_task 返回 terminate"
     ARMED --> DISPATCHING: "turn_end 应急入队 (默认关闭)"
@@ -231,7 +241,7 @@ stateDiagram-v2
     DISPATCHING --> RETRY: "CDP 校验或提交失败"
     RETRY --> DISPATCHING: "剩余重试次数 > 0"
     RETRY --> FALLBACK_RESUME: "重试耗尽 且 当前为 PAUSED 轮次"
-    RETRY --> OK: "重试耗尽 且 为 turn_end 应急"
+    RETRY --> OK: "重试耗尽 且 非暂停轮次 (idle_edge/turn_end)"
     FALLBACK_RESUME --> OK: "agentapi 发送普通文本续跑完成"
 ```
 
@@ -288,7 +298,7 @@ flowchart LR
     AC -.-> ACP
 ```
 
-### 6.2 三条核心时序
+### 6.2 四条核心时序
 
 #### 时序 A：`pre_turn`（任务前主力触发）
 
@@ -337,6 +347,32 @@ sequenceDiagram
     end
 ```
 
+#### 时序 D：`idle_edge`（TTL 临界热压缩）
+
+```mermaid
+sequenceDiagram
+    participant U as 用户
+    participant H as Antigravity 宿主
+    participant ST as "stop Hook"
+    participant Q as 共享队列/状态
+    participant SC as "actuator Sidecar"
+    participant CDP as "CDP 目标页面"
+
+    H->>ST: "Stop (NO_TOOL_CALL, fullyIdle=true)"
+    ST->>Q: "检查 N>=0.50H，写入 idle_edge 请求 (fireAt=lastStepAt+TTL-45s)"
+    SC->>SC: 等待至 fireAt
+    alt 用户在 fireAt 前返回
+        U->>H: 发送新消息
+        SC->>Q: 发现新步骤，取消 idle_edge 布防，交由 pre_turn 判断
+    else 到点复核通过
+        SC->>Q: "确认无新步骤, N>=0.50H, hs>=0.7, 冷却满足, E>0"
+        SC->>CDP: 校验当前会话==cid 且 输入框为空 且 空闲
+        CDP-->>SC: 就绪
+        SC->>CDP: "insertText(/compact) + 提交"
+        SC->>Q: 轮询 transcript 等待骤降 (<=180s)
+    end
+```
+
 #### 时序 C：`turn_end`（应急模式，默认关闭）
 
 ```mermaid
@@ -365,7 +401,7 @@ sequenceDiagram
 | `core/transcript-reader.mjs` | 尾部有界读取 `transcript.jsonl`（最大 256KB），维护字节偏移增量缓存，按 `step_index` 去重，容忍尾部半行或损坏 JSON 行 |
 | `core/telemetry.mjs` | 计算 $N$、$h$、空闲时长、近期每次调用增长 $g_{avg}$；检测压缩骤降（如 $N_t < 0.6 N_{t-1}$ 且非模型切换） |
 | `core/model-profiles.mjs` | 合并 `profiles/models.json`、用户覆盖及 `learned/models.json`（$H$、TTL、$S/N$、$h_s$） |
-| `core/cost-model.mjs` | 纯函数实现 §4.2 公式 |
+| `core/cost-model.mjs` | 纯函数实现 §4.2 公式及 §4.5 `idle_edge` 期望收益 $E$ |
 | `core/task-forecast.mjs` | 实现 §4.4 剩余调用数 $\hat{k}$ 估算 |
 | `core/policy.mjs` | 纯函数状态机，无任何 I/O，输入遥测与状态快照，输出 `{ trigger, action, reason }` |
 | `core/message-builder.mjs` | 构造并单行化 `/compact` 续跑消息（支持中英文） |
@@ -377,8 +413,8 @@ sequenceDiagram
 | `hooks/_run.mjs` | Hook 公共执行壳：解析 stdin、设置 1.5s 内部软超时、捕获一切异常并输出 `{}` 防止阻塞宿主 |
 | `hooks/session-start.mjs` | 初始化会话状态文件与模型档案，不向对话注入任何内容 |
 | `hooks/pre-invocation.mjs` | 仅评估 `pre_turn`（`invocationNum == 0`）与 `mid_task`（`invocationNum > 0`） |
-| `hooks/stop.mjs` | 同步 `fullyIdle` 状态、检测压缩完成；仅在 `triggers.turnEnd` 启用时评估应急 `turn_end` |
-| `sidecars/actuator/actuator.mjs` | 消费 `queue/pending`，执行 CDP 校验与派发、180s 骤降验收、重试及 `agentapi` 兜底续跑 |
+| `hooks/stop.mjs` | 同步 `fullyIdle` 状态、检测压缩完成、布防 `idle_edge`；仅在 `triggers.turnEnd` 启用时评估应急 `turn_end` |
+| `sidecars/actuator/actuator.mjs` | 消费 `queue/pending`、管理 `idle_edge` 计时器与到点复核、执行 CDP 校验与派发、180s 骤降验收、重试及 `agentapi` 兜底续跑 |
 | `scripts/create-shortcut.mjs` | 生成或卸载带 `--remote-debugging-port=9333` 的桌面与开始菜单快捷方式 |
 | `scripts/link-dev.mjs` | 将本仓库软链接/目录联接（junction）到全局插件目录以便调试 |
 | `scripts/scan-history.mjs` | Phase 0 S7 一次性只读历史扫描，输出 `learned/models.json` 初始基线 |
@@ -448,7 +484,9 @@ agy-smart-compact/
 │  ├─ done\                    # 已完成请求
 │  └─ failed\                  # 失败请求（保留诊断元信息）
 ├─ logs\decisions-YYYYMMDD.jsonl
-└─ learned\models.json         # S7 及运行时学习到的模型参数
+└─ learned\
+   ├─ models.json              # S7 及运行时学习到的模型参数
+   └─ behavior.json            # S7 统计的 TTL 后继续概率 pc
 ```
 
 ### 7.2 队列请求：`queue/pending/<cid>-<epochMs>.json`
@@ -459,6 +497,7 @@ agy-smart-compact/
   "cid": "c01753e9-d21c-45a5-a3e4-19f56bc323cf",
   "kind": "pre_turn",
   "createdAt": 1796305200000,
+  "fireAt": null,
   "transcriptPath": "C:\\Users\\...\\transcript.jsonl",
   "stepIdx": 42,
   "contextTokens": 152000,
@@ -474,8 +513,9 @@ agy-smart-compact/
 | :--- | :--- | :--- |
 | `id` | string | 唯一请求标识 |
 | `cid` | string | 目标 `conversationId` |
-| `kind` | enum | `"pre_turn" \| "mid_task" \| "turn_end"` |
+| `kind` | enum | `"pre_turn" \| "mid_task" \| "idle_edge" \| "turn_end"` |
 | `createdAt` | number | 入队时间戳（ms） |
+| `fireAt` | number? | 可选，仅 `idle_edge` 使用：预计触发时间戳 `lastStepAt + TTL - marginSec` |
 | `transcriptPath` | string | 供 Sidecar 轮询验收骤降的文件路径 |
 | `stepIdx` | number | 入队时观测到的最新 `step_index` |
 | `contextTokens` | number | 触发时的上下文体量 $N$ |
@@ -505,7 +545,9 @@ agy-smart-compact/
 }
 ```
 
-### 7.4 学习数据：`learned/models.json`
+### 7.4 学习数据：`learned/models.json` 与 `learned/behavior.json`
+
+`learned/models.json`：
 
 ```json
 {
@@ -516,6 +558,16 @@ agy-smart-compact/
     "postCompactRatio": 0.14,
     "hs": 0.85
   }
+}
+```
+
+`learned/behavior.json`（S7 统计高上下文回合在 TTL 之后继续同一会话的概率 $p_c$）：
+
+```json
+{
+  "continueAfterTtlProb": 0.46,
+  "samples": 120,
+  "updatedAt": 1796305200000
 }
 ```
 
@@ -580,9 +632,14 @@ agy-smart-compact/
 | :--- | :--- | :--- | :--- |
 | `mode` | `"auto"` | `AGY_SMART_COMPACT_MODE` | `"off" \| "observe" \| "auto"`；设为 `off` 即总开关关闭 |
 | `lang` | `"auto"` | `AGY_SMART_COMPACT_LANG` | `"zh" \| "en" \| "auto"` |
-| `triggers.preTurn` | `true` | — | 是否启用 `pre_turn` 主力触发器 |
+| `triggers.idleEdge` | `true` | `AGY_SMART_COMPACT_IDLE_EDGE` | 是否启用 TTL 临界热压缩 `idle_edge`（需 $h_s$ 达标才生效） |
+| `triggers.preTurn` | `true` | — | 是否启用 `pre_turn` 主力兜底触发器 |
 | `triggers.midTask` | `true` | — | 是否启用 `mid_task` 安全网触发器 |
 | `triggers.turnEnd` | `false` | `AGY_SMART_COMPACT_TURN_END` | 是否启用 `turn_end` 应急模式（默认关闭） |
+| `idleEdge.marginSec` | `45` | — | `idle_edge` 相对 TTL 过期前的提前秒数 |
+| `idleEdge.minRatio` | `0.50` | — | `idle_edge` 最小上下文比例（0.50H） |
+| `idleEdge.minHs` | `0.7` | — | 启用 `idle_edge` 所需的最低实测压缩缓存复用率 $h_s$ |
+| `idleEdge.defaultContinueProb` | `0.5` | — | `behavior.json` 尚未校准时的默认 $p_c$ |
 | `ratios.pre` | `0.50` | `AGY_SMART_COMPACT_RATIO_PRE` | `pre_turn` 比例门槛（0.50H） |
 | `ratios.mid` | `0.85` | `AGY_SMART_COMPACT_RATIO_MID` | `mid_task` 比例门槛（0.85H） |
 | `emergencyRatio` | `0.95` | — | `turn_end` 应急门槛（0.95H） |
@@ -622,5 +679,6 @@ agy-smart-compact/
 
 - **Hook 永不阻塞或报错崩溃**：`_run.mjs` 设置 1.5s 内部软超时并兜底捕获一切异常，统一输出 `{}` 放行宿主主循环。
 - **被暂停轮次绝不死锁**：`pre_turn` / `mid_task` 一旦发出 `terminate`，即进入硬性兜底契约——CDP 重试失败后必须调用 `agentapi send-message` 发送普通文本恢复任务。
+- **`idle_edge` 零中断、提前返回即取消**：`idle_edge` 不中止任何轮次；只要用户在 `fireAt` 之前发起新对话或输入框非空，立即取消本次布防并归档，不产生 `agentapi` 续跑调用。
 - **隐私保护**：全部逻辑在本地运行，零外网请求；日志只写入 token 数量、耗时、状态枚举与哈希值，不落地对话内容或源码片段。
 - **紧急总开关（Kill Switch）**：设置 `AGY_SMART_COMPACT_MODE=off`，或在 `config.json` 禁用插件/Sidecar，或直接删除 `queue/pending/` 目录即可立即停止一切自动操作。
