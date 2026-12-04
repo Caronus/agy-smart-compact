@@ -60,13 +60,12 @@
 
 ---
 
-## D6：允许 Phase 0 沙箱外只读扫描历史 Transcript 学习阈值
+## D6：允许 Phase 0 沙箱外只读扫描历史 Transcript（2026-12-04 修订：不再从骤降反推 $H$）
 
-- **日期**：2026-12-03
-- **状态**：已接受
-- **决策**：授权在 Phase 0（S7）于沙箱外只读扫描 `~/.gemini/antigravity/brain/*/.system_generated/logs/transcript.jsonl`，仅提取 `model`、token 计数与上下文骤降统计信息，不读取、不存储对话消息正文。
-- **理由**：桌面端未公开各模型的宿主自动压缩阈值 $H$；本机已有约 829 个历史会话目录，只读统计历史骤降点是获取真实 $H$ 与典型压缩比例的最可靠途径。
-- **备选方案**：完全依赖公开文档或第三方经验表硬编码 $H$（已放弃：准确度不足）。
+- **日期**：2026-12-03（修订于 2026-12-04）
+- **状态**：已修订
+- **决策**：授权只读扫描 `~/.gemini/antigravity/brain/*/.system_generated/logs/transcript.jsonl` 及运行期在线校准用于学习压缩缓存命中率 $h_s$、压缩后比例 $S/N$ 与 TTL 后续跑概率 $p_c$，**不再从历史/在线骤降点反推或覆盖宿主阈值 $H$**。$H$ 的解析优先级为：`config.absoluteThresholds` ＞ `config.profiles[model].hostThreshold` ＞ 宿主/日志直报的系统上限字段（`max_token_limit` / `maxContextTokens`）＞ 内置模型规格表（Gemini 4 全系 `512,000`，显式 `1m` 标签 `1,000,000`，Claude 默认 `200,000`）。
+- **理由**：实机 `observe` 挂载验证发现，用户在桌面端手动触发 `/compact` 芯片时 `transcript.jsonl` 不会记录含 `/compact` 的 `USER_INPUT` 步骤，导致基于骤降点的扫描无法区分「用户提前手动 `/compact`」与「宿主自动压缩」，会将高频手动压缩误学为过低的 $H$（如将 Gemini 4 的 `512k` 误学为 `202k`）。而 $h_s$ 与 $S/N$ 对手动/自动压缩均有效，继续保留在线校准。
 
 ---
 

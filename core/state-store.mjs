@@ -29,6 +29,7 @@ export function createInitialState(cid) {
     hitRate: 0,
     gAvg: 0,
     lastStepAt: 0,
+    reportedMaxTokens: null,
     invocationsEma: 8,
     lastCompactionAt: 0,
     lastCompactionTokens: 0,

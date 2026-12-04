@@ -103,6 +103,10 @@ export function computeTelemetry(steps, prevState = null) {
   let lastStepIdx = prevIdx;
   let lastPlannerStepAt = Number.isFinite(prevState?.lastStepAt) ? prevState.lastStepAt : 0;
   let lastStepAt = lastPlannerStepAt;
+  let reportedMaxTokens =
+    Number.isFinite(prevState?.reportedMaxTokens) && prevState.reportedMaxTokens >= 16000
+      ? prevState.reportedMaxTokens
+      : null;
 
   let lastStep = null;
   let lastCheckpoint = null;
@@ -121,6 +125,9 @@ export function computeTelemetry(steps, prevState = null) {
     const isNewStep = st.i === null || st.i > prevIdx;
     if (st.i !== null && st.i > lastStepIdx) lastStepIdx = st.i;
     if (st.t !== null && st.t > lastStepAt) lastStepAt = st.t;
+    if (Number.isFinite(st.maxTokenLimit) && st.maxTokenLimit >= 16000) {
+      reportedMaxTokens = st.maxTokenLimit;
+    }
 
     if (st.isUserInput) {
       turnInvocations = 0;
@@ -183,6 +190,7 @@ export function computeTelemetry(steps, prevState = null) {
     lastStepIdx,
     lastStepAt: lastPlannerStepAt || lastStepAt,
     lastEventAt: lastStepAt,
+    reportedMaxTokens,
     lastStepType: lastStep?.type || null,
     lastStepSource: lastStep?.source || null,
     lastStepIsUserInput: Boolean(lastStep?.isUserInput),

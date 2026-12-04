@@ -61,7 +61,11 @@ export function handlePreInvocation(input, { dataDir, config, nowMs = Date.now()
   const telemetry = computeTelemetry(tail.steps, state);
   const modelName = telemetry.model || (typeof input?.modelName === 'string' ? input.modelName : '');
   const learnedModels = loadLearnedModels(dataDir);
-  const profile = resolveModelProfile(modelName, { config, learnedModels });
+  const profile = resolveModelProfile(modelName, {
+    config,
+    learnedModels,
+    reportedMaxTokens: telemetry.reportedMaxTokens,
+  });
 
   // Sync compaction detection if a checkpoint occurred before this invocation
   if (telemetry.compactionDetected) {
@@ -73,7 +77,6 @@ export function handlePreInvocation(input, { dataDir, config, nowMs = Date.now()
           preTokens: state.contextTokens,
           postTokens: telemetry.n,
           checkpointHs: telemetry.lastCheckpointHs,
-          isHostAuto: !telemetry.lastUserInputIsCompact,
           nowMs,
         });
       } catch {
@@ -130,6 +133,7 @@ export function handlePreInvocation(input, { dataDir, config, nowMs = Date.now()
     hitRate: telemetry.h,
     gAvg: telemetry.gAvg,
     lastStepAt: telemetry.lastStepAt,
+    reportedMaxTokens: telemetry.reportedMaxTokens ?? state.reportedMaxTokens ?? null,
   };
 
   let hookOutput = {};

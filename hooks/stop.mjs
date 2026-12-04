@@ -54,6 +54,7 @@ export function handleStop(input, { dataDir, config, nowMs = Date.now() }) {
     hitRate: telemetry.h,
     gAvg: telemetry.gAvg,
     lastStepAt: telemetry.lastStepAt,
+    reportedMaxTokens: telemetry.reportedMaxTokens ?? state.reportedMaxTokens ?? null,
     fullyIdle,
   };
 
@@ -70,7 +71,6 @@ export function handleStop(input, { dataDir, config, nowMs = Date.now() }) {
           preTokens: state.contextTokens,
           postTokens: telemetry.n,
           checkpointHs: telemetry.lastCheckpointHs,
-          isHostAuto: !telemetry.lastUserInputIsCompact,
           nowMs,
         });
       } catch {
@@ -88,7 +88,11 @@ export function handleStop(input, { dataDir, config, nowMs = Date.now() }) {
 
   if (stopTriggersEnabled) {
     const learnedModels = loadLearnedModels(dataDir);
-    const profile = resolveModelProfile(modelName, { config, learnedModels });
+    const profile = resolveModelProfile(modelName, {
+      config,
+      learnedModels,
+      reportedMaxTokens: telemetry.reportedMaxTokens ?? state.reportedMaxTokens ?? null,
+    });
     const behavior = loadLearnedBehavior(dataDir, config.idleEdge?.defaultContinueProb ?? 0.5);
 
     const decision = evaluateStop({

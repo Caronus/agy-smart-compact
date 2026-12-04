@@ -116,12 +116,34 @@ describe('model-profiles & config', () => {
 
     const gem = resolveModelProfile('gemini-4-neon-high', { config: DEFAULT_CONFIG });
     assert.equal(gem.ttlSec, 900);
-    assert.equal(gem.hostThreshold, 258585);
-    assert.equal(gem.thresholds.pre, Math.round(258585 * 0.5));
+    assert.equal(gem.hostThreshold, 512000);
+    assert.equal(gem.thresholds.pre, 256000);
+
+    // Host-reported system limit overrides builtin spec, while user absoluteThresholds takes top precedence;
+    // legacy drop-inferred learned.hostThreshold is ignored (D6 revised).
+    const withReported = resolveModelProfile('gemini-4-neon-high', {
+      config: DEFAULT_CONFIG,
+      learnedModels: { 'gemini-4-neon-high': { hostThreshold: 200000, samples: 50, hs: 0.98 } },
+      reportedMaxTokens: 400000,
+    });
+    assert.equal(withReported.hostThreshold, 400000);
+    assert.equal(withReported.hs, 0.98);
+
+    const withLearnedOnly = resolveModelProfile('gemini-4-neon-high', {
+      config: DEFAULT_CONFIG,
+      learnedModels: { 'gemini-4-neon-high': { hostThreshold: 200000, samples: 50 } },
+    });
+    assert.equal(withLearnedOnly.hostThreshold, 512000);
+
+    const withUserOverride = resolveModelProfile('gemini-4-neon-high', {
+      config: { ...DEFAULT_CONFIG, absoluteThresholds: { 'gemini-4-neon-high': 350000 } },
+      reportedMaxTokens: 400000,
+    });
+    assert.equal(withUserOverride.hostThreshold, 350000);
 
     const cla = resolveModelProfile('claude-sonnet-5-5-high', { config: DEFAULT_CONFIG });
     assert.equal(cla.ttlSec, 300);
-    assert.equal(cla.hostThreshold, 272000);
+    assert.equal(cla.hostThreshold, 200000);
   });
 
   it('merges config.json and env overrides with Plan A defaults (idleEdge=false)', () => {

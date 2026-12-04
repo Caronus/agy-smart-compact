@@ -1,6 +1,5 @@
 import path from 'node:path';
 import {
-  clampThreshold,
   loadLearnedBehavior,
   loadLearnedModels,
 } from './model-profiles.mjs';
@@ -28,9 +27,9 @@ export function getLearnedPaths(dataDir) {
 
 /**
  * Online calibration for PLUGIN_DATA/learned/models.json:
- * - Always updates hs & postCompactRatio when valid samples arrive
- * - ONLY updates hostThreshold (and `samples`) when `isHostAuto === true` so early
- *   plugin compactions (0.50H / 0.85H) never ratchet down the learned host threshold H.
+ * - Calibrates ONLY `hs` (compaction cache hit rate) and `postCompactRatio` (S/N).
+ * - NEVER learns `hostThreshold` from token drops because Antigravity does not
+ *   distinguish manual /compact from host auto-compaction in transcript.jsonl (D6 revised).
  */
 export function recordCompactionSample(
   dataDir,
@@ -39,7 +38,6 @@ export function recordCompactionSample(
     preTokens = 0,
     postTokens = 0,
     checkpointHs = null,
-    isHostAuto = false,
     nowMs = Date.now(),
   } = {}
 ) {
@@ -48,6 +46,9 @@ export function recordCompactionSample(
 
   const models = loadLearnedModels(dataDir);
   const entry = { ...(models[key] || {}) };
+  // Strip any legacy drop-inferred hostThreshold to prevent stale contamination
+  delete entry.hostThreshold;
+  delete entry.samples;
   let updated = false;
 
   if (Number.isFinite(checkpointHs) && checkpointHs >= 0 && checkpointHs <= 1) {
@@ -66,17 +67,6 @@ export function recordCompactionSample(
     const clampedRatio = Math.max(0.02, Math.min(0.70, rawRatio));
     entry.postCompactRatio = round4(emaUpdate(entry.postCompactRatio, clampedRatio));
     entry.compactionSamples = (Number(entry.compactionSamples) || 0) + 1;
-    updated = true;
-  }
-
-  if (isHostAuto && Number.isFinite(preTokens) && preTokens >= 50000) {
-    const clampedH = clampThreshold(preTokens);
-    const prevSamples = Number(entry.samples) || 0;
-    entry.hostThreshold =
-      prevSamples === 0
-        ? clampedH
-        : clampThreshold(Math.round(emaUpdate(entry.hostThreshold, clampedH)));
-    entry.samples = prevSamples + 1;
     updated = true;
   }
 

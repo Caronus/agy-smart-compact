@@ -62,7 +62,11 @@ export function collectStatus({
   for (const filePath of listSessionStateFiles(dataDir)) {
     const cidKey = path.basename(filePath, '.json');
     const st = readSessionState(dataDir, cidKey);
-    const profile = resolveModelProfile(st.model, { config, learnedModels });
+    const profile = resolveModelProfile(st.model, {
+      config,
+      learnedModels,
+      reportedMaxTokens: st.reportedMaxTokens ?? null,
+    });
     const ratioPct = profile.hostThreshold > 0 ? Math.round((st.contextTokens / profile.hostThreshold) * 100) : 0;
     const timerInSec =
       st.phase === 'TIMER' && Number.isFinite(st.timerFireAt) && st.timerFireAt > nowMs

@@ -290,7 +290,7 @@ describe('hooks E2E subprocess contract', () => {
         created_at: new Date(Date.now() - 60000).toISOString(),
         model: 'gemini-4-neon-high',
         input_tokens: 15000,
-        cache_read_tokens: 155000,
+        cache_read_tokens: 265000,
         output_tokens: 200,
       }),
       JSON.stringify({

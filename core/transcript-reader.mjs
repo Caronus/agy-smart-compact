@@ -16,6 +16,28 @@ function extractText(content) {
   return '';
 }
 
+export function extractStepMaxTokenLimit(step) {
+  if (!step || typeof step !== 'object') return null;
+  const candidates = [
+    step.max_token_limit,
+    step.maxTokenLimit,
+    step.maxContextTokens,
+    step.max_context_tokens,
+    step.model_config?.max_token_limit,
+    step.model_config?.maxTokenLimit,
+    step.modelConfig?.max_token_limit,
+    step.modelConfig?.maxTokenLimit,
+    step.metadata?.maxContextTokens,
+    step.metadata?.max_token_limit,
+    step.metadata?.maxTokenLimit,
+  ];
+  for (const c of candidates) {
+    const num = typeof c === 'number' ? c : typeof c === 'string' && /^\d+$/.test(c.trim()) ? Number(c.trim()) : NaN;
+    if (Number.isFinite(num) && num >= 16000) return Math.round(num);
+  }
+  return null;
+}
+
 export function normalizeStep(step) {
   const source = typeof step?.source === 'string' ? step.source : '';
   const type = typeof step?.type === 'string' ? step.type : '';
@@ -81,6 +103,7 @@ export function normalizeStep(step) {
     isCheckpoint,
     userInputIsCompact,
     userInputLen: isUserInput ? contentText.length : 0,
+    maxTokenLimit: extractStepMaxTokenLimit(step),
     contentText,
   };
 }

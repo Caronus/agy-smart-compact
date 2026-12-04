@@ -61,10 +61,19 @@ export function loadLearnedBehavior(dataDir, defaultPc = 0.5) {
   return { continueAfterTtlProb: defaultPc, samples: 0 };
 }
 
+const EXPLICIT_1M_TAG_RE = /(?:^|[-_/\s[(])(?:1m|1000k)\b/i;
+
 /**
- * Merge builtin profiles, learned models, and user config overrides for a given model name.
+ * Merge builtin profiles, host-reported limits, learned hs/ratio, and user config overrides.
+ * Note (D6 revised): hostThreshold H is NEVER inferred from historical/online compaction drops
+ * because Antigravity does not distinguish manual /compact from host auto-compaction in transcript.jsonl.
+ * Priority for H: user absoluteThresholds -> user profile override -> host-reported maxTokenLimit ->
+ * builtin model spec -> explicit 1m tag -> family default (Gemini 4 = 512k).
  */
-export function resolveModelProfile(modelName, { config, learnedModels = {} } = {}) {
+export function resolveModelProfile(
+  modelName,
+  { config, learnedModels = {}, reportedMaxTokens = null } = {}
+) {
   const builtin = loadBuiltinProfiles();
   const key = String(modelName || '').trim();
   const family = detectModelFamily(key);
@@ -73,7 +82,7 @@ export function resolveModelProfile(modelName, { config, learnedModels = {} } = 
   const learned = learnedModels[key] || {};
   const userOverride = (config?.profiles && config.profiles[key]) || {};
 
-  // TTL resolution: learned.ttlSec -> userOverride.ttlSec -> config.ttlDefaults[family] -> familyBase.ttlSec
+  // TTL resolution: userOverride.ttlSec -> learned.ttlSec -> config.ttlDefaults[family] -> familyBase.ttlSec
   const familyTtlDefault =
     config?.ttlDefaults && Number.isFinite(config.ttlDefaults[family])
       ? config.ttlDefaults[family]
@@ -87,17 +96,20 @@ export function resolveModelProfile(modelName, { config, learnedModels = {} } = 
       ? learned.ttlSec
       : familyTtlDefault;
 
-  // Host threshold H: user absoluteThresholds -> userOverride -> learned (if samples >= 3) -> modelBase -> familyBase
+  // Host threshold H: user absoluteThresholds -> userOverride -> host-reported limit -> modelBase -> 1m tag -> familyBase
+  const hasReportedLimit = Number.isFinite(reportedMaxTokens) && reportedMaxTokens >= MIN_THRESHOLD_TOKENS;
   const rawHostThreshold =
     Number.isFinite(config?.absoluteThresholds?.[key])
       ? config.absoluteThresholds[key]
       : Number.isFinite(userOverride.hostThreshold)
         ? userOverride.hostThreshold
-        : Number.isFinite(learned.hostThreshold) && (learned.samples ?? 0) >= 3
-          ? learned.hostThreshold
+        : hasReportedLimit
+          ? reportedMaxTokens
           : Number.isFinite(modelBase.hostThreshold)
             ? modelBase.hostThreshold
-            : familyBase.hostThreshold;
+            : EXPLICIT_1M_TAG_RE.test(key)
+              ? 1000000
+              : familyBase.hostThreshold;
 
   const hostThreshold = clampThreshold(rawHostThreshold);
 

@@ -33,16 +33,16 @@ function writeJsonl(filePath, rows) {
 
 describe('Phase 2: mid_task safety net & emergency cooldown bypass', () => {
   it('blocks mid_task during cooldown below 0.95H, but bypasses cooldown at >= 0.95H when safe', () => {
-    // Gemini H = 260000 -> 0.85H = 221000, 0.95H = 247000
+    // Gemini H = 512000 -> 0.85H = 435200, 0.95H = 486400
     const recentState = {
       lastCompactionAt: baseNow - 60000, // 1 min ago (< 15 min)
-      lastCompactionTokens: 210000, // growth < 40000
+      lastCompactionTokens: 460000, // growth < 40000 even at 490k
     };
 
     const blockedByCooldown = evaluatePreInvocation({
       config: DEFAULT_CONFIG,
       profile: geminiProfile,
-      telemetry: { n: 230000, h: 0.95, gAvg: 5000, hasActiveAsyncWork: false },
+      telemetry: { n: 450000, h: 0.95, gAvg: 5000, hasActiveAsyncWork: false },
       state: recentState,
       hookInput: { invocationNum: 4 },
       nowMs: baseNow,
@@ -53,7 +53,7 @@ describe('Phase 2: mid_task safety net & emergency cooldown bypass', () => {
     const emergencyBypass = evaluatePreInvocation({
       config: DEFAULT_CONFIG,
       profile: geminiProfile,
-      telemetry: { n: 248000, h: 0.95, gAvg: 5000, hasActiveAsyncWork: false },
+      telemetry: { n: 490000, h: 0.95, gAvg: 5000, hasActiveAsyncWork: false },
       state: recentState,
       hookInput: { invocationNum: 4 },
       nowMs: baseNow,
@@ -66,7 +66,7 @@ describe('Phase 2: mid_task safety net & emergency cooldown bypass', () => {
     const blockedByAsync = evaluatePreInvocation({
       config: DEFAULT_CONFIG,
       profile: geminiProfile,
-      telemetry: { n: 250000, h: 0.95, gAvg: 5000, hasActiveAsyncWork: true },
+      telemetry: { n: 495000, h: 0.95, gAvg: 5000, hasActiveAsyncWork: true },
       state: recentState,
       hookInput: { invocationNum: 4 },
       nowMs: baseNow,
@@ -95,8 +95,8 @@ describe('Phase 2: mid_task safety net & emergency cooldown bypass', () => {
           status: 'DONE',
           created_at: new Date(baseNow - 5000).toISOString(),
           model: 'gemini-4-neon-high',
-          input_tokens: 15000,
-          cache_read_tokens: 215000,
+          input_tokens: 20000,
+          cache_read_tokens: 430000,
           output_tokens: 400,
         },
       ]);
@@ -213,8 +213,8 @@ describe('Phase 2: Stop policy (idle_edge & turn_end)', () => {
 
     const below = evaluateStop({
       config: cfg,
-      profile: geminiProfile, // 0.95H = 247000
-      telemetry: { n: 240000, h: 0.95, lastStepAt: baseNow - 2000 },
+      profile: geminiProfile, // 0.95H = 486400
+      telemetry: { n: 480000, h: 0.95, lastStepAt: baseNow - 2000 },
       hookInput: { terminationReason: 'NO_TOOL_CALL', fullyIdle: true },
       nowMs: baseNow,
     });
@@ -223,7 +223,7 @@ describe('Phase 2: Stop policy (idle_edge & turn_end)', () => {
     const hit = evaluateStop({
       config: cfg,
       profile: geminiProfile,
-      telemetry: { n: 250000, h: 0.95, lastStepAt: baseNow - 2000 },
+      telemetry: { n: 490000, h: 0.95, lastStepAt: baseNow - 2000 },
       hookInput: { terminationReason: 'NO_TOOL_CALL', fullyIdle: true },
       nowMs: baseNow,
     });
@@ -238,7 +238,7 @@ describe('Phase 2: End-to-end Stop -> PreInvocation cancel -> Actuator recheck &
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-sc-idle-cancel-'));
     try {
       const trPath = path.join(tmp, 'transcript.jsonl');
-      // N = 135000 (>= 0.50H = 129500) -> arms idle_edge
+      // N = 265000 (>= 0.50H = 256000) -> arms idle_edge
       writeJsonl(trPath, [
         {
           step_index: 10,
@@ -247,8 +247,8 @@ describe('Phase 2: End-to-end Stop -> PreInvocation cancel -> Actuator recheck &
           status: 'DONE',
           created_at: new Date(baseNow - 2000).toISOString(),
           model: 'gemini-4-neon-high',
-          input_tokens: 7000,
-          cache_read_tokens: 128000,
+          input_tokens: 13000,
+          cache_read_tokens: 252000,
           output_tokens: 300,
         },
       ]);
@@ -287,8 +287,8 @@ describe('Phase 2: End-to-end Stop -> PreInvocation cancel -> Actuator recheck &
           status: 'DONE',
           created_at: new Date(baseNow - 2000).toISOString(),
           model: 'gemini-4-neon-high',
-          input_tokens: 7000,
-          cache_read_tokens: 128000,
+          input_tokens: 13000,
+          cache_read_tokens: 252000,
           output_tokens: 300,
         },
         {
@@ -338,8 +338,8 @@ describe('Phase 2: End-to-end Stop -> PreInvocation cancel -> Actuator recheck &
           status: 'DONE',
           created_at: new Date(baseNow - 2000).toISOString(),
           model: 'gemini-4-neon-high',
-          input_tokens: 7000,
-          cache_read_tokens: 128000,
+          input_tokens: 13000,
+          cache_read_tokens: 252000,
           output_tokens: 300,
         },
         {
@@ -590,8 +590,8 @@ describe('Phase 2: End-to-end Stop -> PreInvocation cancel -> Actuator recheck &
           status: 'DONE',
           created_at: new Date(baseNow - 2000).toISOString(),
           model: 'gemini-4-neon-high',
-          input_tokens: 15000,
-          cache_read_tokens: 240000,
+          input_tokens: 25000,
+          cache_read_tokens: 470000,
         },
       ]);
 

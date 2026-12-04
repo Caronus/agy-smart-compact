@@ -2,7 +2,7 @@
   "families": {
     "gemini": {
       "contextWindow": 1000000,
-      "hostThreshold": 260000,
+      "hostThreshold": 512000,
       "ttlSec": 900,
       "cacheDiscount": 0.95,
       "outputPriceRatio": 5.0,
@@ -12,8 +12,8 @@
       "hs": 0.94
     },
     "claude": {
-      "contextWindow": 1000000,
-      "hostThreshold": 272000,
+      "contextWindow": 200000,
+      "hostThreshold": 200000,
       "ttlSec": 300,
       "cacheDiscount": 0.90,
       "outputPriceRatio": 5.0,
@@ -37,61 +37,79 @@
   "models": {
     "gemini-4-neon-high": {
       "family": "gemini",
-      "hostThreshold": 258585,
+      "hostThreshold": 512000,
       "postCompactRatio": 0.11,
       "hs": 0.947
     },
     "gemini-4-neon-medium": {
       "family": "gemini",
-      "hostThreshold": 500000,
+      "hostThreshold": 512000,
       "postCompactRatio": 0.08,
       "hs": 0.945
     },
+    "gemini-4-neon-low": {
+      "family": "gemini",
+      "hostThreshold": 512000,
+      "postCompactRatio": 0.08,
+      "hs": 0.945
+    },
+    "gemini-4-neon-xhigh": {
+      "family": "gemini",
+      "hostThreshold": 512000,
+      "postCompactRatio": 0.11,
+      "hs": 0.947
+    },
     "gemini-4-hydrogen-high": {
       "family": "gemini",
-      "hostThreshold": 509428,
+      "hostThreshold": 512000,
       "postCompactRatio": 0.05,
       "hs": 0.94
     },
     "gemini-4-hydrogen-medium": {
       "family": "gemini",
-      "hostThreshold": 500000,
+      "hostThreshold": 512000,
       "postCompactRatio": 0.08,
       "hs": 0.94
     },
     "gemini-4-hydrogen-tiered-high": {
       "family": "gemini",
-      "hostThreshold": 500000,
+      "hostThreshold": 512000,
       "postCompactRatio": 0.08,
       "hs": 0.94
     },
     "gemini-4-argon-high": {
       "family": "gemini",
-      "hostThreshold": 450000,
+      "hostThreshold": 512000,
+      "postCompactRatio": 0.10,
+      "hs": 0.94
+    },
+    "gemini-4-carbon-high": {
+      "family": "gemini",
+      "hostThreshold": 512000,
       "postCompactRatio": 0.10,
       "hs": 0.94
     },
     "claude-opus-5-5-high": {
       "family": "claude",
-      "hostThreshold": 420000,
+      "hostThreshold": 272000,
       "postCompactRatio": 0.14,
       "hs": 0.85
     },
     "claude-opus-5-5-medium": {
       "family": "claude",
-      "hostThreshold": 420000,
+      "hostThreshold": 272000,
       "postCompactRatio": 0.14,
       "hs": 0.85
     },
     "claude-sonnet-5-5-high": {
       "family": "claude",
-      "hostThreshold": 272000,
+      "hostThreshold": 200000,
       "postCompactRatio": 0.14,
       "hs": 0.85
     },
     "claude-sonnet-5-5-medium": {
       "family": "claude",
-      "hostThreshold": 272000,
+      "hostThreshold": 200000,
       "postCompactRatio": 0.14,
       "hs": 0.85
     }

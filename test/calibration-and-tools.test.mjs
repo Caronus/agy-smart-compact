@@ -23,7 +23,7 @@ function writeJsonl(filePath, rows) {
 }
 
 describe('Phase 3: online calibration & scan-history', () => {
-  it('updates hs & postCompactRatio on plugin compaction without mutating hostThreshold H', () => {
+  it('updates hs & postCompactRatio on compaction and never mutates hostThreshold H (D6 revised)', () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-sc-cal-'));
     try {
       const e1 = recordCompactionSample(tmp, {
@@ -31,7 +31,6 @@ describe('Phase 3: online calibration & scan-history', () => {
         preTokens: 150000,
         postTokens: 22500,
         checkpointHs: 0.94,
-        isHostAuto: false,
       });
       assert.equal(e1.hs, 0.94);
       assert.equal(e1.postCompactRatio, 0.15);
@@ -39,17 +38,16 @@ describe('Phase 3: online calibration & scan-history', () => {
       assert.equal(e1.samples, undefined);
       assert.equal(e1.compactionSamples, 1);
 
-      // Three host auto-compactions calibrate hostThreshold and take effect in resolveModelProfile
-      recordCompactionSample(tmp, { model: 'gemini-4-neon-high', preTokens: 300000, postTokens: 30000, isHostAuto: true });
-      recordCompactionSample(tmp, { model: 'gemini-4-neon-high', preTokens: 300000, postTokens: 30000, isHostAuto: true });
-      const e4 = recordCompactionSample(tmp, { model: 'gemini-4-neon-high', preTokens: 300000, postTokens: 30000, isHostAuto: true });
-      assert.equal(e4.samples, 3);
-      assert.equal(e4.hostThreshold, 300000);
+      // Even repeated compactions never write hostThreshold; resolveModelProfile stays at 512k spec
+      recordCompactionSample(tmp, { model: 'gemini-4-neon-high', preTokens: 200000, postTokens: 20000, checkpointHs: 0.98 });
+      const e3 = recordCompactionSample(tmp, { model: 'gemini-4-neon-high', preTokens: 200000, postTokens: 20000, checkpointHs: 0.98 });
+      assert.equal(e3.hostThreshold, undefined);
+      assert.equal(e3.compactionSamples, 3);
 
       const learned = loadLearnedModels(tmp);
       const prof = resolveModelProfile('gemini-4-neon-high', { config: DEFAULT_CONFIG, learnedModels: learned });
-      assert.equal(prof.hostThreshold, 300000);
-      assert.equal(prof.hs, 0.94);
+      assert.equal(prof.hostThreshold, 512000);
+      assert.ok(prof.hs > 0.95);
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
@@ -161,8 +159,8 @@ describe('Phase 3: online calibration & scan-history', () => {
 
       const res = scanHistoryDirectory(tmp, { nowMs: t0 + 10_000_000 });
       assert.equal(res.transcriptFiles, 2);
-      assert.equal(res.models['gemini-4-neon-high'].hostThreshold, 280000);
-      assert.equal(res.models['gemini-4-neon-high'].samples, 1);
+      assert.equal(res.models['gemini-4-neon-high'].hostThreshold, undefined);
+      assert.equal(res.models['gemini-4-neon-high'].compactionSamples, 2);
       assert.equal(res.models['gemini-4-neon-high'].hs, 0.95);
       assert.equal(res.behavior.samples, 1);
       assert.equal(res.behavior.continueAfterTtlProb, 0.95); // clamped max

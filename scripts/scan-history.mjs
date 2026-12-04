@@ -13,7 +13,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { saveCalibrationBaseline } from '../core/calibration.mjs';
 import { resolveDataDir } from '../core/config.mjs';
-import { clampThreshold, detectModelFamily } from '../core/model-profiles.mjs';
+import { detectModelFamily } from '../core/model-profiles.mjs';
 import { normalizeStep } from '../core/transcript-reader.mjs';
 
 function quantile(arr, q) {
@@ -49,7 +49,7 @@ export function scanHistoryDirectory(rootDir, { nowMs = Date.now(), ttlDefaults 
   const byModel = new Map();
   const ensureModel = (m) => {
     if (!byModel.has(m)) {
-      byModel.set(m, { hostPreNs: [], ratios: [], hsSamples: [] });
+      byModel.set(m, { ratios: [], hsSamples: [] });
     }
     return byModel.get(m);
   };
@@ -85,13 +85,10 @@ export function scanHistoryDirectory(rootDir, { nowMs = Date.now(), ttlDefaults 
     }
     if (steps.length === 0) continue;
 
-    // 1. Collect compaction drops and checkpoint hs
+    // 1. Collect post-compact ratio S/N and checkpoint hs
+    // (D6 revised: NEVER infer hostThreshold H from drops since manual /compact leaves no text step)
     let prevPlanner = null;
-    let sawManualCompact = false;
     for (const st of steps) {
-      if (st.isUserInput && st.userInputIsCompact) {
-        sawManualCompact = true;
-      }
       if (st.isCheckpoint && st.n > 0 && st.crTok !== null && prevPlanner?.model) {
         ensureModel(prevPlanner.model).hsSamples.push(Math.max(0, Math.min(1, st.crTok / st.n)));
       }
@@ -101,13 +98,9 @@ export function scanHistoryDirectory(rootDir, { nowMs = Date.now(), ttlDefaults 
             const bucket = ensureModel(st.model);
             const ratio = Math.max(0.02, Math.min(0.70, st.n / prevPlanner.n));
             bucket.ratios.push(ratio);
-            if (!sawManualCompact) {
-              bucket.hostPreNs.push(prevPlanner.n);
-            }
           }
         }
         prevPlanner = st;
-        sawManualCompact = false;
       }
     }
 
@@ -138,10 +131,6 @@ export function scanHistoryDirectory(rootDir, { nowMs = Date.now(), ttlDefaults 
 
   for (const [model, data] of byModel.entries()) {
     const entry = { updatedAt: nowMs };
-    if (data.hostPreNs.length > 0) {
-      entry.hostThreshold = clampThreshold(Math.round(quantile(data.hostPreNs, 0.25)));
-      entry.samples = data.hostPreNs.length;
-    }
     if (data.ratios.length > 0) {
       entry.postCompactRatio = round4(quantile(data.ratios, 0.5));
       entry.compactionSamples = data.ratios.length;
@@ -149,7 +138,7 @@ export function scanHistoryDirectory(rootDir, { nowMs = Date.now(), ttlDefaults 
     if (data.hsSamples.length > 0) {
       entry.hs = round4(quantile(data.hsSamples, 0.5));
     }
-    if (entry.hostThreshold || entry.postCompactRatio || entry.hs !== undefined) {
+    if (entry.postCompactRatio || entry.hs !== undefined) {
       summary.models[model] = entry;
     }
   }

@@ -13,7 +13,7 @@ describe('policy state machine', () => {
       config: DEFAULT_CONFIG,
       profile,
       telemetry: {
-        n: 160000,
+        n: 280000,
         h: 0.94,
         gAvg: 4000,
         lastStepAt: baseNow - 60000,
@@ -35,7 +35,7 @@ describe('policy state machine', () => {
       config: { ...DEFAULT_CONFIG, mode: 'observe' },
       profile,
       telemetry: {
-        n: 180000,
+        n: 290000,
         h: 0.94,
         gAvg: 5000,
         lastStepAt: baseNow - 60000,
@@ -93,7 +93,7 @@ describe('policy state machine', () => {
       config: DEFAULT_CONFIG,
       profile,
       telemetry: {
-        n: 230000,
+        n: 450000,
         h: 0.95,
         gAvg: 5000,
         lastStepAt: baseNow - 5000,
@@ -111,7 +111,7 @@ describe('policy state machine', () => {
       config: DEFAULT_CONFIG,
       profile,
       telemetry: {
-        n: 230000,
+        n: 450000,
         h: 0.95,
         gAvg: 5000,
         lastStepAt: baseNow - 5000,
