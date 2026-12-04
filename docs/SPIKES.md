@@ -22,8 +22,12 @@
   - 在最小化、失焦状态下完成提交且未抢占系统焦点；
   - transcript 中可观测到压缩生效。
 - **失败回退**：S1 为核心前置条件；若桌面端明确禁用或拦截调试端口，项目阻塞，需退回重新规划。
-- **结论**：待执行（批次 B，见 `spikes/RUNBOOK.md`）
-- **证据**：待填
+- **结论**：**已通过**（采用通过 `%APPDATA%\Antigravity\DevToolsActivePort` 发现随机端口的免重启方案，Electron 未实现窗口控制但后台/失焦静默派发均可成功）：
+  - **端口与 URL（D3 修订提议，待用户确认）**：现有 `Antigravity.lnk` 已默认启用 `--remote-debugging-port=0 --remote-debugging-address=127.0.0.1`，运行时随机端口写入 `DevToolsActivePort`（本次 `53830`）；应用页 URL 带独立端口号（`https://127.0.0.1:<appPort>/c/<cid>`），匹配正则已修正为 `(?::\d+)?`。提议 D3 改为「优先读 `DevToolsActivePort`，快捷方式仅作 port=0 兜底」。
+  - **DOM 与提交流程**：主输入框精确选择器为 `div[role="combobox"][contenteditable="true"][aria-label="Message input"][data-lexical-editor]`；`/compact` 经 `Input.insertText` 写入后，第 1 次 `Enter` 转为 Lexical decorator 芯片（`len=7, decorators=1`），第 2 次 `Enter`（`enter_twice`）正式清空提交（普通文本 1 次 `Enter` 即可）。
+  - **S1a / S1b 实测**：`S1-A1`（`fc98074c`，`visibility="hidden"`, `hasFocus=true`）与 `S1-A2`（`b5b5eeeb`，`visibility="visible"`, `hasFocus=false`）均成功产生 `SYSTEM|CHECKPOINT`（`n=78,079` 与 `77,626`），随后在 `S6-B` 上验证压缩后首轮 $N$ 从 `51,161` 降至 `34,561`；主控会话（`b0211720`）零污染。
+  - **Electron 限制**：`Browser.getWindowForTarget` 在 page 与 browser WebSocket 均返回 `-32601` 未实现，actuator 不控制窗口尺寸/最小化。
+- **证据**：[s1-s6-cdp.md](../spikes/results/s1-s6-cdp.md)、[cdp.mjs](../spikes/lib/cdp.mjs)、[s1-cdp.mjs](../spikes/s1-cdp.mjs)
 
 ---
 
@@ -79,7 +83,8 @@
 - **离线证据（S7 历史扫描）**：
   - 发现显式压缩标记步骤 `SYSTEM|CHECKPOINT`（全历史 54 次），在全部 50 次自动骤降事件中稳定出现，可作为比单纯 `N` 骤降更可靠的压缩检测信号；
   - 骤降后首步 `cr_cur / N_cur` 中位数为 `0`（压缩后前缀未命中缓存，符合预期）；$h_s$ 与 `cache_write` 归属仍需实机测量。
-- **结论**：待实机确认（批次 B，见 `spikes/RUNBOOK.md`）
+- **S1 实机附带发现**：UI 派发 `/compact` 后 `USER_INPUT` 会展开为 429 字符模板（不以 `/compact` 开头），且 `SYSTEM|CHECKPOINT` 自带 `input_tokens`、`cache_read_tokens`、`output_tokens`，可直接用于观测压缩请求自身的 $h_s$（见 [s1-s6-cdp.md](../spikes/results/s1-s6-cdp.md) 第 6 节）。
+- **结论**：待实机确认（批次 B 会话 2，见 `spikes/RUNBOOK.md`）
 - **证据**：[s7-summary.md](../spikes/results/s7-summary.md)（离线部分）
 
 ---
@@ -113,8 +118,11 @@
   - 100% 校验「目标 DOM 对应会话 == `cid`」后才提交，绝不误投到会话 B；
   - 若目标会话当前不可达或无法安全切入，能明确判定并退回等待/兜底。
 - **失败回退**：仅当目标会话正好处于某个 CDP page 的当前视图且输入框为空时才允许 CDP 派发，后台会话暂不强行切换路由，改为排队等待或走提示。
-- **结论**：待执行（批次 B，见 `spikes/RUNBOOK.md`）
-- **证据**：待填
+- **结论**：**已通过**：
+  - **正向路由校验与切回**：停留在 `S6-B`（`705349aa`，14 步）时通过点击侧栏 `a[href="/c/<cid>"]`（`sidebar_click`）向 `S1-A1`（`fc98074c`）派发 `/compact` 并切回 `S6-B`，`S6-B` 步骤数保持 `14` 且输入框无残留。
+  - **负向防误投门控**：停留在 `S6-B` 时不带 `--via-navigate` 调用 `submit --target S1-A1`，脚本在 `assertSafeTarget` 处立即中止（`EXIT=1`，`SAFETY ABORT: route mismatch`），未执行任何写入。
+  - **运行态隔离约束**：当权限弹窗出现时页面会出现 3 个可见输入框，因此正式执行器必须使用精确 `INPUT_SEL` 并前置检查 `ConversationService/GetConversation` 的 `state.runState === "RUN_STATE_IDLE"`。
+- **证据**：[s1-s6-cdp.md](../spikes/results/s1-s6-cdp.md)、[s1-cdp.mjs](../spikes/s1-cdp.mjs)
 
 ---
 
@@ -208,8 +216,10 @@
   3. 在压缩进行期间向输入框提交一条测试消息，观察宿主行为（排队等待、报错还是中止压缩）。
 - **通过标准**：$\text{TTL} - 45\text{s}$ 时刻的压缩缓存命中率 $\ge 0.7$，且并发提交竞态行为明确。
 - **失败回退**：若命中率低于 0.7，则将 `triggers.idleEdge` 设为默认关闭；若并发提交竞态存在有害副作用，则增大 `marginSec` 或在压缩期间通过 CDP 输入锁/提示隔离。
-- **结论**：待执行（批次 B，见 `spikes/RUNBOOK.md`）
-- **证据**：待填
+- **结论**：**部分完成（竞态已测，TTL 边界待测）**：
+  - **竞态结果（`S6-B` / `705349aa`）**：在提交 `/compact` 后 2 秒再提交纯文本 `ping`（单次 `Enter` 即提交），宿主将其**顺序排队**在 `SYSTEM|CHECKPOINT`（`i=15`）之后处理（`i=16 USER_INPUT len=134` → `i=17 PLANNER_RESPONSE n=34,561`，较压缩前 `51,161` 下降 32.4%），支持「`/compact` 后紧接续跑消息」模式；之后因工具权限弹窗等待约 5.5 分钟后自行结束并恢复 `RUN_STATE_IDLE`。
+  - **TTL 数据点与 D13 待复核**：3 个 `flash` 会话在 15 / 17 / 19 分钟空闲后压缩的 `CHECKPOINT crTok/n` 分别为 `0 / 78,079`、`11,506 / 77,626`、`0 / 77,635`，与 D13 的 `gemini` 3600s 默认值存在差异；现已确认 `CHECKPOINT.crTok` 可直接衡量命中率，TTL 边界待用户确认测试模型与时间点后补测。
+- **证据**：[s1-s6-cdp.md](../spikes/results/s1-s6-cdp.md) 第 5–6 节
 
 ---
 
@@ -217,14 +227,14 @@
 
 | ID | 验证主题 | 结论 | 对设计的影响 |
 | :- | :--- | :--- | :--- |
-| S1 | CDP 连接与最小化/失焦派发 `/compact` | 待执行（批次 B） | 决定全自动主通道是否可行 |
-| S2 | `PreInvocation` `terminate` 与 `user_markdown` | 待执行（批次 B） | 冻结 `pre_turn`/`mid_task` Hook 返回结构 |
-| S3 | App 端 `/compact <message>` 语义与单行化 | 待执行（批次 B） | 冻结续跑消息格式与单/两步派发流程 |
-| S4 | 压缩特征、$h_s$ 与 `cache_write` 归属 | 离线已见 `SYSTEM|CHECKPOINT` 与 `cr=0`；$h_s$ 待实机 | 优先用 `SYSTEM|CHECKPOINT` 检测压缩；$h_s$ 待实机后决定 `idle_edge` |
-| S5 | Sidecar 环境、共享目录与 `agentapi` 兜底 | 待执行（批次 B） | 冻结状态目录路径与兜底续跑契约 |
-| S6 | 多窗口/后台会话路由与防误投 | 待执行（批次 B） | 冻结 CDP 目标匹配与安全门控 |
-| S7 | 历史扫描学习宿主阈值 $H$ | **已通过**（`neon=259k`, `hydrogen=509k`, `TTL≈3600s`, `p_c=0.82`） | TTL 必须按模型族学习，不能写死 300s；`idle_edge` 的 `fireAt` 对 gemini 约为 59 分钟后；$p_c=0.82$ 远高于 28% 盈亏平衡点，支持 `idle_edge`；claude 的 $H$/TTL 需在批次 B 或长期运行中学习（已采纳为 D13） |
+| S1 | CDP 连接与最小化/失焦派发 `/compact` | **已通过**（`DevToolsActivePort` 随机端口、`enter_twice` 两次回车提交、后台/失焦均成功；Electron 不支持窗口最小化） | 主通道可行；D3 拟修订为读 `DevToolsActivePort` 优先；主输入框锁定精确 `INPUT_SEL` |
+| S2 | `PreInvocation` `terminate` 与 `user_markdown` | 待执行（批次 B 会话 2） | 冻结 `pre_turn`/`mid_task` Hook 返回结构 |
+| S3 | App 端 `/compact <message>` 语义与单行化 | 待执行（批次 B 会话 2） | 冻结续跑消息格式与单/两步派发流程 |
+| S4 | 压缩特征、$h_s$ 与 `cache_write` 归属 | 离线已见 `SYSTEM|CHECKPOINT` 与 `cr=0`；实机已确认 `CHECKPOINT` 自带 token 且 `/compact` 展开为 429 字符（S7 手动压缩 0 次偏低） | 优先用 `SYSTEM|CHECKPOINT` 检测压缩并用其 `crTok/n` 观测 $h_s$；其余待会话 2 |
+| S5 | Sidecar 环境、共享目录与 `agentapi` 兜底 | 待执行（批次 B 会话 3） | 冻结状态目录路径与兜底续跑契约 |
+| S6 | 多窗口/后台会话路由与防误投 | **已通过**（`sidebar_click` 无焦点切入/切回、路由 mismatch 立即 `SAFETY ABORT`） | 冻结精确 `INPUT_SEL` + 双重路由校验 + `GetConversation.runState` 空闲门控 |
+| S7 | 历史扫描学习宿主阈值 $H$ | **已通过**（`neon=259k`, `hydrogen=509k`, `TTL≈3600s`, `p_c=0.82`；手动 0 次因 `/compact` 展开存在漏计） | TTL 必须按模型族学习，不能写死 300s；`idle_edge` 的 `fireAt` 对 gemini 约为 59 分钟后；$p_c=0.82$ 远高于 28% 盈亏平衡点，支持 `idle_edge`；claude 的 $H$/TTL 需在批次 B 或长期运行中学习（已采纳为 D13） |
 | S8 | Windows Hook 延迟基准 | **已通过（D12 修订指标，内部 p95 < 13ms）** | 已采纳：G1 拆分、仅两 Hook、入口快速门控（D12） |
 | S9 | 后台任务与子代理状态判定 | **已通过**（已建立 `RUNNING`/`DONE`/`SYSTEM_MESSAGE` 规则） | 冻结 `mid_task` 活跃任务集合与保守兜底门控规则 |
-| S10 | 宿主自动压缩相对 `PreInvocation` 的时机 | 离线见 neon 92.9% 在用户输入后压缩；待实机 | 若发生在 `PreInvocation` 前，需启用 `turn_end` 应急并评估下调 `mid_task` |
-| S11 | `idle_edge` 计时热压缩实测与竞态 | 待执行（批次 B） | 决定 `idle_edge` 是否默认启用及 `marginSec` |
+| S10 | 宿主自动压缩相对 `PreInvocation` 的时机 | 离线见 neon 92.9% 在用户输入后压缩；待实机（会话 2） | 若发生在 `PreInvocation` 前，需启用 `turn_end` 应急并评估下调 `mid_task` |
+| S11 | `idle_edge` 计时热压缩实测与竞态 | **部分：竞态已测，TTL 边界待测**（并发提交排队在 `CHECKPOINT` 后执行；15–19m `flash` `crTok` 偏低，标为 D13 待复核） | 支持「`/compact` 后紧接续跑」模式；需结合待测的 TTL 边界复核 D13 与 `idle_edge` |
