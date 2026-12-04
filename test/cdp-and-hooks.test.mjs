@@ -300,6 +300,7 @@ describe('hooks E2E subprocess contract', () => {
         status: 'DONE',
         created_at: new Date().toISOString(),
         content: '重构整个队列模块并补全测试',
+        media: [{ mime_type: 'image/png', uri: 'C:/tmp/uploaded-chart.jpg' }],
       }),
     ];
     fs.writeFileSync(trPath, lines.join('\n') + '\n', 'utf8');
@@ -323,6 +324,10 @@ describe('hooks E2E subprocess contract', () => {
 
       const pending = fs.readdirSync(path.join(tmp, 'queue', 'pending'));
       assert.equal(pending.length, 1);
+      const queuedReq = JSON.parse(fs.readFileSync(path.join(tmp, 'queue', 'pending', pending[0]), 'utf8'));
+      assert.ok(queuedReq.tailText.includes('read_file'));
+      assert.ok(queuedReq.tailText.includes('C:/tmp/uploaded-chart.jpg'));
+      assert.ok(queuedReq.fallbackMessage.includes('C:/tmp/uploaded-chart.jpg'));
 
       // Second call while PAUSED must pass through {} (S3/S5 self-loop guard)
       const r2 = spawnSync(process.execPath, ['hooks/pre-invocation.mjs'], {

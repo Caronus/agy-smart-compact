@@ -144,11 +144,13 @@ export function handlePreInvocation(input, { dataDir, config, nowMs = Date.now()
     const built = buildCompactMessage({
       kind: decision.trigger,
       lastUserInput: effectiveUserInput,
+      mediaPaths: telemetry.lastUserInputMedia,
       lang: config.lang,
     });
     const fallbackMessage = buildFallbackMessage({
       kind: decision.trigger,
       lastUserInput: effectiveUserInput,
+      mediaPaths: telemetry.lastUserInputMedia,
       lang: config.lang,
     });
 

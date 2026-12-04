@@ -1,6 +1,7 @@
 import {
   detectLang,
   formatFallbackResume,
+  formatMediaAttachmentNote,
   formatMidTaskCompactTail,
   formatPreTurnCompactTail,
 } from './i18n.mjs';
@@ -21,6 +22,19 @@ export function toSingleLine(text) {
     .trim();
 }
 
+function sanitizeMediaPaths(mediaPaths) {
+  if (!Array.isArray(mediaPaths)) return [];
+  const out = [];
+  const seen = new Set();
+  for (const p of mediaPaths) {
+    const cleaned = toSingleLine(String(p || ''));
+    if (!cleaned || seen.has(cleaned)) continue;
+    seen.add(cleaned);
+    out.push(cleaned);
+  }
+  return out;
+}
+
 /**
  * Build a structured compact dispatch payload.
  * S3 frozen: CDP MUST insert slashCmd ('/compact'), press Enter (Lexical chip),
@@ -29,6 +43,7 @@ export function toSingleLine(text) {
 export function buildCompactMessage({
   kind,
   lastUserInput = '',
+  mediaPaths = [],
   lang = 'auto',
   maxRawLen = 3000,
   midGoalMaxLen = 300,
@@ -41,10 +56,12 @@ export function buildCompactMessage({
   }
 
   const single = toSingleLine(lastUserInput);
+  const cleanMedia = sanitizeMediaPaths(mediaPaths);
+  const mediaNote = formatMediaAttachmentNote(effectiveLang, cleanMedia);
 
   if (kind === 'mid_task') {
     const goalSummary = single.length > midGoalMaxLen ? single.slice(0, midGoalMaxLen) + '…' : single;
-    const tailText = formatMidTaskCompactTail(effectiveLang, goalSummary);
+    const tailText = formatMidTaskCompactTail(effectiveLang, goalSummary, mediaNote);
     return {
       slashCmd,
       tailText,
@@ -54,8 +71,13 @@ export function buildCompactMessage({
   }
 
   // pre_turn
-  const isTruncated = !single || single.length > maxRawLen;
-  const tailText = formatPreTurnCompactTail(effectiveLang, isTruncated ? '' : single, isTruncated);
+  const isTruncated = (!single && !mediaNote) || single.length > maxRawLen;
+  const tailText = formatPreTurnCompactTail(
+    effectiveLang,
+    isTruncated ? '' : single,
+    isTruncated,
+    mediaNote
+  );
   return {
     slashCmd,
     tailText,
@@ -70,11 +92,14 @@ export function buildCompactMessage({
 export function buildFallbackMessage({
   kind,
   lastUserInput = '',
+  mediaPaths = [],
   lang = 'auto',
   maxRawLen = 1500,
 }) {
   const effectiveLang = detectLang(lang, lastUserInput);
   const single = toSingleLine(lastUserInput);
+  const cleanMedia = sanitizeMediaPaths(mediaPaths);
+  const mediaNote = formatMediaAttachmentNote(effectiveLang, cleanMedia);
   const trimmed = single.length > maxRawLen ? '' : single;
-  return formatFallbackResume(effectiveLang, kind, trimmed);
+  return formatFallbackResume(effectiveLang, kind, trimmed, mediaNote);
 }

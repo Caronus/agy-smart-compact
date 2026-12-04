@@ -166,4 +166,33 @@ describe('telemetry & S9 async task rules', () => {
     });
     assert.equal(telReRead.compactionDetected, false);
   });
+
+  it('extracts uploaded media paths from USER_INPUT media & metadata and resets on later text-only turns', () => {
+    const withMedia = [
+      normalizeStep({
+        step_index: 10,
+        source: 'USER_EXPLICIT',
+        type: 'USER_INPUT',
+        status: 'DONE',
+        content:
+          '<USER_REQUEST>\n分析这两张图的遮挡问题\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe user has uploaded 2 image(s):\n- C:/tmp/img1.jpg\n- C:/tmp/img2.png\nYou can embed this image.\n</ADDITIONAL_METADATA>',
+        media: [{ mime_type: 'image/jpeg', uri: 'C:/tmp/img1.jpg' }],
+      }),
+    ];
+    const tel1 = computeTelemetry(withMedia);
+    assert.deepEqual(tel1.lastUserInputMedia, ['C:/tmp/img1.jpg', 'C:/tmp/img2.png']);
+
+    const afterTextOnly = [
+      ...withMedia,
+      normalizeStep({
+        step_index: 11,
+        source: 'USER_EXPLICIT',
+        type: 'USER_INPUT',
+        status: 'DONE',
+        content: '纯文本后续指令',
+      }),
+    ];
+    const tel2 = computeTelemetry(afterTextOnly);
+    assert.deepEqual(tel2.lastUserInputMedia, []);
+  });
 });

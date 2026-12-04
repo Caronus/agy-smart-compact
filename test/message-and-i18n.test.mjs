@@ -59,4 +59,36 @@ describe('message-builder & i18n', () => {
     const notice = formatPauseNotice('zh', { trigger: 'pre_turn', n: 150000, hostThreshold: 258585 });
     assert.ok(notice.includes('150k/259k'));
   });
+
+  it('carries uploaded media attachment paths into pre_turn, mid_task, and fallback messages on a single line', () => {
+    const preWithMedia = buildCompactMessage({
+      kind: 'pre_turn',
+      lastUserInput: '请帮我修复图表遮挡问题',
+      mediaPaths: ['C:/tmp/chart_a.jpg', 'C:/tmp/chart_b.png'],
+      lang: 'auto',
+    });
+    assert.equal(preWithMedia.lang, 'zh');
+    assert.equal(preWithMedia.fullText.includes('\n'), false);
+    assert.ok(preWithMedia.tailText.includes('read_file'));
+    assert.ok(preWithMedia.tailText.includes('C:/tmp/chart_a.jpg, C:/tmp/chart_b.png'));
+
+    // Image-only message (empty text) still preserves media paths
+    const imageOnly = buildCompactMessage({
+      kind: 'pre_turn',
+      lastUserInput: '',
+      mediaPaths: ['C:/tmp/only.png'],
+      lang: 'zh',
+    });
+    assert.ok(imageOnly.tailText.includes('read_file'));
+    assert.ok(imageOnly.tailText.includes('C:/tmp/only.png'));
+
+    const fb = buildFallbackMessage({
+      kind: 'pre_turn',
+      lastUserInput: 'Fix chart overlap',
+      mediaPaths: ['C:/tmp/chart_a.jpg'],
+      lang: 'auto',
+    });
+    assert.ok(fb.includes('read_file'));
+    assert.ok(fb.includes('C:/tmp/chart_a.jpg'));
+  });
 });

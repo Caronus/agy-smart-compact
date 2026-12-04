@@ -34,37 +34,55 @@ export function formatPauseNotice(lang, { trigger, n, hostThreshold }) {
   return `⏸ [agy-smart-compact] Context reached ${stats}; auto-compacting before running your request...`;
 }
 
-export function formatPreTurnCompactTail(lang, singleLineInput, isTruncated) {
+export function formatMediaAttachmentNote(lang, mediaPaths = []) {
+  if (!Array.isArray(mediaPaths) || mediaPaths.length === 0) return '';
+  const joined = mediaPaths.join(', ');
   if (lang === 'zh') {
-    if (isTruncated || !singleLineInput) {
-      return '请继续执行压缩前我最后一条请求（已包含在摘要中）';
+    return `（附：压缩前我同时上传了 ${mediaPaths.length} 个图片/附件，请务必先用 read_file 查看后再回答：${joined}）`;
+  }
+  return `(Attached: I also uploaded ${mediaPaths.length} image/file(s) before compaction; please inspect them with read_file before answering: ${joined})`;
+}
+
+export function formatPreTurnCompactTail(lang, singleLineInput, isTruncated, mediaNote = '') {
+  const noteSuffix = mediaNote ? ` ${mediaNote}` : '';
+  if (lang === 'zh') {
+    if (!singleLineInput && mediaNote) {
+      return `请先查看压缩前我刚上传的图片/附件并直接处理${noteSuffix}`;
     }
-    return `以下是压缩前我刚发送的请求原文，请在压缩后直接执行：${singleLineInput}`;
+    if (isTruncated || !singleLineInput) {
+      return `请继续执行压缩前我最后一条请求（已包含在摘要中）${noteSuffix}`;
+    }
+    return `以下是压缩前我刚发送的请求原文，请在压缩后直接执行：${singleLineInput}${noteSuffix}`;
+  }
+  if (!singleLineInput && mediaNote) {
+    return `Please inspect and handle the image/file(s) I just uploaded before compaction.${noteSuffix}`;
   }
   if (isTruncated || !singleLineInput) {
-    return 'Please continue executing my last request before compaction (included in the summary).';
+    return `Please continue executing my last request before compaction (included in the summary).${noteSuffix}`;
   }
-  return `Here is my exact request sent right before compaction; please execute it directly after compacting: ${singleLineInput}`;
+  return `Here is my exact request sent right before compaction; please execute it directly after compacting: ${singleLineInput}${noteSuffix}`;
 }
 
-export function formatMidTaskCompactTail(lang, goalSummary) {
+export function formatMidTaskCompactTail(lang, goalSummary, mediaNote = '') {
+  const noteSuffix = mediaNote ? ` ${mediaNote}` : '';
   if (lang === 'zh') {
     const suffix = goalSummary ? `当前目标：${goalSummary}` : '';
-    return `继续完成压缩前正在进行的任务，从中断处接着做，不要重复已完成的步骤。${suffix}`.trim();
+    return `继续完成压缩前正在进行的任务，从中断处接着做，不要重复已完成的步骤。${suffix}${noteSuffix}`.trim();
   }
   const suffix = goalSummary ? ` Current goal: ${goalSummary}` : '';
-  return `Continue completing the in-progress task from where it paused before compaction without repeating finished steps.${suffix}`.trim();
+  return `Continue completing the in-progress task from where it paused before compaction without repeating finished steps.${suffix}${noteSuffix}`.trim();
 }
 
-export function formatFallbackResume(lang, kind, singleLineInput) {
+export function formatFallbackResume(lang, kind, singleLineInput, mediaNote = '') {
+  const noteSuffix = mediaNote ? ` ${mediaNote}` : '';
   if (lang === 'zh') {
     if (kind === 'pre_turn' && singleLineInput) {
-      return `自动压缩暂未完成，请直接继续执行刚才被暂停的请求：${singleLineInput}`;
+      return `自动压缩暂未完成，请直接继续执行刚才被暂停的请求：${singleLineInput}${noteSuffix}`;
     }
-    return '自动压缩暂未完成，请直接继续执行刚才被暂停的任务。';
+    return `自动压缩暂未完成，请直接继续执行刚才被暂停的任务。${noteSuffix}`.trim();
   }
   if (kind === 'pre_turn' && singleLineInput) {
-    return `Auto-compaction did not complete; please proceed directly with the paused request: ${singleLineInput}`;
+    return `Auto-compaction did not complete; please proceed directly with the paused request: ${singleLineInput}${noteSuffix}`;
   }
-  return 'Auto-compaction did not complete; please continue executing the paused task directly.';
+  return `Auto-compaction did not complete; please continue executing the paused task directly.${noteSuffix}`.trim();
 }

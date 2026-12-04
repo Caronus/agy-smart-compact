@@ -38,6 +38,39 @@ export function extractStepMaxTokenLimit(step) {
   return null;
 }
 
+const UPLOADED_MEDIA_BLOCK_RE =
+  /The user has uploaded \d+ image\(s\):([\s\S]*?)(?:\nYou can embed|\n<\/ADDITIONAL_METADATA>|$)/i;
+
+function extractUserMediaPaths(step, contentText) {
+  const out = [];
+  const seen = new Set();
+  const pushPath = (raw) => {
+    if (typeof raw !== 'string') return;
+    const cleaned = raw.trim().replace(/^file:\/\/\//i, '');
+    if (!cleaned || seen.has(cleaned)) return;
+    seen.add(cleaned);
+    out.push(cleaned);
+  };
+
+  if (Array.isArray(step?.media)) {
+    for (const item of step.media) {
+      if (typeof item === 'string') pushPath(item);
+      else if (item && typeof item === 'object') pushPath(item.uri || item.path || item.filePath);
+    }
+  }
+
+  if (typeof contentText === 'string' && contentText) {
+    const block = UPLOADED_MEDIA_BLOCK_RE.exec(contentText);
+    if (block && block[1]) {
+      for (const line of block[1].split(/\r?\n/)) {
+        const m = /^\s*-\s+(.+?)\s*$/.exec(line);
+        if (m && m[1]) pushPath(m[1]);
+      }
+    }
+  }
+  return out;
+}
+
 export function normalizeStep(step) {
   const source = typeof step?.source === 'string' ? step.source : '';
   const type = typeof step?.type === 'string' ? step.type : '';
@@ -84,6 +117,7 @@ export function normalizeStep(step) {
       : '';
 
   const userInputIsCompact = isUserInput && /^\s*\/compact\b/i.test(contentText);
+  const mediaPaths = isUserInput ? extractUserMediaPaths(step, contentText) : [];
 
   return {
     i: typeof step?.step_index === 'number' ? step.step_index : null,
@@ -103,6 +137,7 @@ export function normalizeStep(step) {
     isCheckpoint,
     userInputIsCompact,
     userInputLen: isUserInput ? contentText.length : 0,
+    mediaPaths,
     maxTokenLimit: extractStepMaxTokenLimit(step),
     contentText,
   };
