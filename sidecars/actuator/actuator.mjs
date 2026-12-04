@@ -107,13 +107,17 @@ export async function verifyCompaction(
     if (tail.exists) {
       const cp = tail.steps.find((s) => s.isCheckpoint && s.i !== null && s.i > baselineIdx);
       if (cp) {
-        const tel = computeTelemetry(tail.steps);
+        // Only record postTokens when a post-checkpoint PLANNER_RESPONSE already exists;
+        // otherwise telemetry.n still reflects the pre-compact input read by CHECKPOINT itself.
+        const postPlanner = [...tail.steps]
+          .reverse()
+          .find((s) => s.type === 'PLANNER_RESPONSE' && s.i !== null && s.i > cp.i && s.n > 0);
         return {
           verified: true,
           method: 'checkpoint_step',
           checkpointStepIdx: cp.i,
           checkpointHs: cp.n > 0 && cp.crTok !== null ? Math.round((cp.crTok / cp.n) * 10000) / 10000 : null,
-          postTokens: tel.n,
+          postTokens: postPlanner ? postPlanner.n : null,
         };
       }
       const tel = computeTelemetry(tail.steps);

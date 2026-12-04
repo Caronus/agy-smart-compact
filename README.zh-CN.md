@@ -21,8 +21,8 @@
    - 严格执行两步 Lexical 芯片派发序列（`/compact` → `Enter` → `' ' + 单行续跑指令` → `Enter`），提交前后双次校验路由且要求输入框严格为空，绝不抢占窗口焦点。
    - 若 `pre_turn` / `mid_task` 在重试后仍无法通过 CDP 完成压缩，Sidecar 会**先释放会话锁**，再通过不带 `--as-user` 的 `agentapi send-message` 发送普通文本续跑（实测保持原模型与热 KV 缓存）。
 4. **在线自校准与只读诊断工具**：
-   - 每次压缩验收或观测到宿主压缩后自动 EMA 更新 `PLUGIN_DATA/learned/models.json`（$h_s$、$S/N$、宿主阈值 $H$）与 `learned/behavior.json`（$p_c$）。
-   - 内置 `doctor`、`status`、`scan-history`、`replay`、`pack-check` 五个零依赖诊断与发布工具。
+   - 每次压缩验收后自动 EMA 更新 `PLUGIN_DATA/learned/models.json`（$h_s$、$S/N$）与 `learned/behavior.json`（$p_c$）；宿主自动压缩阈值 $H$ 严格按用户配置、宿主上报上限与模型规格确定（如 Gemini 4 = `512k`、Claude Opus = `272k`、Claude Sonnet = `200k`），不从历史压缩回落反推，避免手动 `/compact` 干扰。
+   - 内置 `doctor`、`status`、`scan-history`、`review-observe`、`replay`、`pack-check` 六个零依赖诊断、复盘与发布工具。
 
 ---
 
@@ -53,17 +53,17 @@ npm run scan-history
 node scripts/scan-history.mjs --write
 ```
 
-### 3. 本地开发挂载
+### 3. 本地安装与挂载
 
-> **注意**：挂载会在 `~/.gemini/config/plugins/agy-smart-compact` 创建目录链接，并在 `~/.gemini/config/config.json` 中启用插件与 `actuator` Sidecar。修改前请务必备份 `config.json`。
+> **注意**：Windows 版 Antigravity 扫描插件目录时会跳过目录联接（Junction），因此 `npm run link-dev` 会直接同步一份干净的真实插件目录到 `~/.gemini/config/plugins/agy-smart-compact`（支持 Sidecar 运行中原地更新）。修改 `~/.gemini/config/config.json` 前请务必先备份。
 
 ```bash
 npm run link-dev
 ```
 
-随后在 `~/.gemini/config/config.json` 中：
-- 在 `enabledPlugins` 中启用 `"agy-smart-compact"`；
-- 在 `sidecars` 中启用 `agy-smart-compact` 的 `actuator` Sidecar。
+随后在 `~/.gemini/config/config.json` 中启用插件与 Sidecar：
+- 在 `"plugins"` 下添加 `"agy-smart-compact": { "enabled": true }`；
+- 在 `"sidecars"` 下添加 `"agy-smart-compact/actuator": { "enabled": true }`。
 
 Antigravity 支持 Hook 与 Sidecar 免重启热加载。建议首次挂载时先在 `config.json` 中设置 `"mode": "observe"` 观察决策日志，确认符合预期后再切换为 `"auto"`。
 
@@ -114,6 +114,7 @@ node scripts/create-shortcut.mjs --remove
 | `npm run status` | 查看各会话脱敏状态（`N/H`、命中率、队列、当日决策统计） |
 | `npm run replay -- <transcript.jsonl>` | 对真实会话日志做离线策略回放 |
 | `npm run scan-history` | 只读扫描历史日志计算校准基线（加 `--write` 落盘） |
+| `npm run review-observe` | 回看 `observe` 模式记录并与真实 transcript 后续轮次对照评估收益 |
 | `npm run pack-check` | 校验插件清单、零依赖与隐私扫描（加 `--out dist/agy-smart-compact` 生成干净分发目录） |
 
 ---

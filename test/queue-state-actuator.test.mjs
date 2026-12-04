@@ -12,7 +12,7 @@ import {
   recoverProcessing,
 } from '../core/queue.mjs';
 import { readSessionState, writeSessionState } from '../core/state-store.mjs';
-import { processClaimedRequest } from '../sidecars/actuator/actuator.mjs';
+import { processClaimedRequest, verifyCompaction } from '../sidecars/actuator/actuator.mjs';
 
 describe('queue, state-store, and actuator', () => {
   it('atomically enqueues, claims, completes, and recovers processing items', async () => {
@@ -104,5 +104,39 @@ describe('queue, state-store, and actuator', () => {
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
+  });
+
+  it('verifyCompaction returns postTokens=null before post-checkpoint PLANNER_RESPONSE and real N after', async () => {
+    const req = { transcriptPath: 'unused.jsonl', stepIdx: 10, contextTokens: 328921, model: 'gemini-4-neon-high' };
+    const cpOnly = await verifyCompaction(req, {
+      verifyTimeoutMs: 1000,
+      pollMs: 10,
+      readTailImpl: () => ({
+        exists: true,
+        steps: [
+          { i: 10, type: 'PLANNER_RESPONSE', n: 328921, crTok: 326000, isCheckpoint: false },
+          { i: 12, type: 'CHECKPOINT', n: 328921, crTok: 326684, isCheckpoint: true },
+        ],
+      }),
+    });
+    assert.equal(cpOnly.verified, true);
+    assert.equal(cpOnly.method, 'checkpoint_step');
+    assert.equal(cpOnly.postTokens, null);
+    assert.equal(cpOnly.checkpointHs, 0.9932);
+
+    const withPost = await verifyCompaction(req, {
+      verifyTimeoutMs: 1000,
+      pollMs: 10,
+      readTailImpl: () => ({
+        exists: true,
+        steps: [
+          { i: 10, type: 'PLANNER_RESPONSE', n: 328921, crTok: 326000, isCheckpoint: false },
+          { i: 12, type: 'CHECKPOINT', n: 328921, crTok: 326684, isCheckpoint: true },
+          { i: 13, type: 'PLANNER_RESPONSE', n: 32000, crTok: 0, isCheckpoint: false },
+        ],
+      }),
+    });
+    assert.equal(withPost.verified, true);
+    assert.equal(withPost.postTokens, 32000);
   });
 });

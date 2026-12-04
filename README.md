@@ -22,8 +22,8 @@ It reads real token telemetry from Antigravity's native `transcript.jsonl`, comp
    - Never steals window focus (`Page.bringToFront` is never called).
    - If CDP fails after retries on any paused turn (`pre_turn` / `mid_task`), releases its lock first and invokes `agentapi send-message` (without `--as-user`, preserving model and hot KV cache) so the conversation always resumes.
 4. **Online Self-Calibration & Diagnostics**:
-   - Automatically refines per-model $h_s$, post-compact ratio $S/N$, host threshold $H$, and continue-after-TTL probability $p_c$ into `PLUGIN_DATA/learned/`.
-   - Includes zero-dependency CLI tools: `doctor`, `status`, `scan-history`, `replay`, and `pack-check`.
+   - Automatically refines per-model $h_s$, post-compact ratio $S/N$, and continue-after-TTL probability $p_c$ into `PLUGIN_DATA/learned/` (while host threshold $H$ is resolved from user config, host-reported limits, and verified model specs — e.g. Gemini 4 = `512k`, Claude Opus = `272k`, Claude Sonnet = `200k` — never drop-inferred from manual `/compact`).
+   - Includes zero-dependency CLI tools: `doctor`, `status`, `scan-history`, `review-observe`, `replay`, and `pack-check`.
 
 ---
 
@@ -54,18 +54,18 @@ npm run scan-history
 node scripts/scan-history.mjs --write
 ```
 
-### 3. Mount Plugin for Local Use
+### 3. Install Plugin Locally
 
-> **Note**: Mounting links the plugin directory under `~/.gemini/config/plugins/agy-smart-compact` and requires enabling both the plugin and its `actuator` sidecar in `~/.gemini/config/config.json` (back up `config.json` first).
+> **Note**: On Windows, Antigravity ignores directory junctions during plugin discovery, so `npm run link-dev` installs a clean real-directory copy into `~/.gemini/config/plugins/agy-smart-compact` (updating in place when the sidecar is already running). Back up `~/.gemini/config/config.json` before editing it.
 
 ```bash
-# Create junction / symlink into ~/.gemini/config/plugins/
+# Install / sync clean plugin directory into ~/.gemini/config/plugins/
 npm run link-dev
 ```
 
 Enable in `~/.gemini/config/config.json`:
-- Add `"agy-smart-compact"` under `enabledPlugins`
-- Enable the `actuator` sidecar under `sidecars`
+- Under `"plugins"`: `"agy-smart-compact": { "enabled": true }`
+- Under `"sidecars"`: `"agy-smart-compact/actuator": { "enabled": true }`
 
 Antigravity hot-loads hooks and sidecars without needing a full restart. Start in `observe` mode first if you want to inspect decisions before enabling full auto-compaction.
 
@@ -116,6 +116,7 @@ Config file path: `%USERPROFILE%\.gemini\antigravity\plugin_data\agy-smart-compa
 | `npm run status` | View privacy-hashed session progress (`N/H`), queue counts, and daily decision stats |
 | `npm run replay -- <transcript.jsonl>` | Offline replay of real conversation transcripts through the policy engine |
 | `npm run scan-history` | Read-only local transcript calibration scan (`--write` to persist baseline) |
+| `npm run review-observe` | Ground-truth review of `observe_only` decisions against actual transcript outcomes |
 | `npm run pack-check` | Validate manifests, zero-dependency rule, privacy scan (`--out dist/agy-smart-compact` to build clean package) |
 
 ---

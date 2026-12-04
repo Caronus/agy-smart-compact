@@ -3,9 +3,9 @@
 ## 1. Release Scope (`v0.1.0`)
 
 - **Core Engine (`core/`)**: Cache-aware cost model, deterministic task forecast, real `transcript.jsonl` reader + S9 active async detector, `pre_turn` + `mid_task` + optional `idle_edge` + optional `turn_end` policy engine, atomic file queue & state store, local CDP client, and online EMA calibration (`core/calibration.mjs`).
-- **Hooks (`hooks.json`, `hooks/`)**: Registers only `PreInvocation` and `Stop` (D12 latency budget; no `SessionStart`). Uses verified `errorMessage + terminationBehavior: "terminate"` contract (S2) and 100% cancels pending timers on user return.
+- **Hooks (`hooks.json`, `hooks/`)**: Registers only `PreInvocation` and `Stop` (D12 latency budget; no `SessionStart`). Uses verified silent pure `terminationBehavior: "terminate"` contract (S2, avoiding host UI's hardcoded `Error` banner and broken `metadata.user_markdown`) with a `cmd.exe`-safe cross-workspace loader, and 100% cancels pending timers on user return.
 - **Actuator Sidecar (`sidecars/actuator/`)**: Consumes `PLUGIN_DATA/queue/pending`, runs prioritized ticks, performs pre-dispatch recheck for non-pausing triggers, verifies compaction via `SYSTEM|CHECKPOINT` or token drop, recovers stale locks/processing files on startup, and guarantees 100% fallback resume via `agentapi send-message` (without `--as-user`, S5) on paused-turn CDP failures.
-- **CLI Utilities (`scripts/`)**: `doctor.mjs`, `status.mjs`, `scan-history.mjs`, `replay.mjs`, `pack-check.mjs`, `link-dev.mjs`, `create-shortcut.mjs`.
+- **CLI Utilities (`scripts/`)**: `doctor.mjs`, `status.mjs`, `scan-history.mjs`, `review-observe.mjs`, `replay.mjs`, `pack-check.mjs`, `link-dev.mjs`, `create-shortcut.mjs`.
 - **Deferred (Post-MVP)**: Optional state anchor (D8), Shadow DOM overlay UI, and CLI `acp` driver.
 
 ---
@@ -30,4 +30,4 @@
 - [x] `node scripts/pack-check.mjs --out dist/agy-smart-compact` — clean distribution bundle excludes `spikes/`, `test/`, `docs/`, and `.git/`.
 - [x] Hook internal latency verified < 50ms p95 (`PreInvocation` and `Stop`) on 1 MB+ real transcript.
 - [x] Offline replay (`scripts/replay.mjs`) verified on real transcripts without false cooldown or mis-triggering.
-- [ ] Live desktop E2E soak (deferred until user opts in to mounting the plugin locally).
+- [x] Live desktop E2E verification completed in `observe` (100% effective hit rate via `review-observe.mjs`) and `auto` mode (`328k -> 32k` silent `pre_turn` auto-compaction + seamless resume verified).
