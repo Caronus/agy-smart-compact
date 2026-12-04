@@ -51,12 +51,12 @@ flowchart LR
 
 **任务清单**
 
-- [ ] 创建插件清单与生命周期配置：`package.json`、`plugin.json`、`hooks.json`、`profiles/models.json`、`profiles/ui-selectors.json`。
-- [ ] 实现 `core/` 基础模块：`transcript-reader`、`telemetry`、`model-profiles`、`cost-model`、`task-forecast`、`policy`、`message-builder`、`queue`、`state-store`、`config`、`cdp-client`、`i18n`。
-- [ ] 实现 Hook 层：`hooks/_run.mjs`（含入口快速门控）、`pre-invocation.mjs`（`pre_turn`，惰性初始化）与 `stop.mjs`（仅负责状态同步与压缩检测）。
-- [ ] 实现 Sidecar：`sidecars/actuator/sidecar.json` 与 `actuator.mjs`（消费队列、CDP 校验与提交、180s 骤降验收、互斥锁）。
-- [ ] 实现工具脚本：`scripts/link-dev.mjs`、`scripts/create-shortcut.mjs`、`scripts/replay.mjs`。
-- [ ] 编写 `node:test` 单元测试与假 CDP WebSocket 集成测试。
+- [x] 创建插件清单与生命周期配置：`package.json`、`plugin.json`、`hooks.json`、`profiles/models.json`、`profiles/ui-selectors.json`。
+- [x] 实现 `core/` 基础模块：`transcript-reader`、`telemetry`、`model-profiles`、`cost-model`、`task-forecast`、`policy`、`message-builder`、`queue`、`state-store`、`config`、`cdp-client`、`i18n`。
+- [x] 实现 Hook 层：`hooks/_run.mjs`（含入口快速门控）、`pre-invocation.mjs`（`pre_turn`，惰性初始化）与 `stop.mjs`（仅负责状态同步与压缩检测）。
+- [x] 实现 Sidecar：`sidecars/actuator/sidecar.json` 与 `actuator.mjs`（消费队列、CDP 校验与提交、180s 骤降验收、互斥锁及 `agentapi` 兜底续跑）。
+- [x] 实现工具脚本：`scripts/link-dev.mjs`、`scripts/create-shortcut.mjs`、`scripts/replay.mjs`。
+- [x] 编写 `node:test` 单元测试与假 CDP WebSocket 集成测试（23/23 通过；5 份真实 transcript 回放与内部 p95 36.25ms < 50ms 验证通过；待挂载实机做 10 次全自动 `pre_turn` 端到端压测）。
 
 **交付物**
 

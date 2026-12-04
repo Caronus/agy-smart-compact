@@ -1,0 +1,16 @@
+{
+  "name": "agy-smart-compact",
+  "version": "0.1.0",
+  "description": "Cache-aware automatic context compaction plugin for Google Antigravity desktop",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "test": "node --test",
+    "link-dev": "node scripts/link-dev.mjs",
+    "shortcut": "node scripts/create-shortcut.mjs",
+    "replay": "node scripts/replay.mjs"
+  }
+}

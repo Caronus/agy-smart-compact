@@ -1,0 +1,13 @@
+{
+  "default": {
+    "pageUrlPattern": "^https://127\\.0\\.0\\.1(?::\\d+)?/c/",
+    "routeCidPattern": "^/c/([^/]+)",
+    "inputSelector": "div[role=\"combobox\"][contenteditable=\"true\"][aria-label=\"Message input\"][data-lexical-editor]",
+    "lexicalDecoratorSelector": "[data-lexical-decorator=\"true\"]",
+    "sendButtonSelector": "button[aria-label=\"Send message\"]",
+    "sendTooltipSelector": "button[data-tooltip-id=\"input-send-button-send-tooltip\"]",
+    "cancelTooltipSelector": "button[data-tooltip-id=\"input-send-button-cancel-tooltip\"]",
+    "sidebarLinkSelector": "a[href*=\"/c/\"]",
+    "modelButtonSelector": "button[data-model-label]"
+  }
+}

@@ -1,0 +1,7 @@
+{
+  "command": "node",
+  "args": ["actuator.mjs"],
+  "restart_policy": "always",
+  "display_name": "Smart Compact Actuator",
+  "description": "Background CDP actuator and agentapi fallback runner for agy-smart-compact."
+}

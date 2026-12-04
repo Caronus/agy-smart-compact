@@ -1,0 +1,15 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "agy-smart-compact",
+  "displayName": "Smart Compact",
+  "version": "0.1.0",
+  "description": "Cache-aware automatic context compaction plugin for Google Antigravity desktop (pre_turn primary + mid_task safety net).",
+  "license": "MIT",
+  "keywords": [
+    "antigravity",
+    "context-compaction",
+    "prompt-caching",
+    "token-optimization",
+    "sidecar"
+  ]
+}
