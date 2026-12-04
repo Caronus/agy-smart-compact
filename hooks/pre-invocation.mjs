@@ -2,7 +2,6 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isTranscriptUnchanged, runHook } from './_run.mjs';
 import { recordBehaviorSample, recordCompactionSample } from '../core/calibration.mjs';
-import { formatPauseNotice } from '../core/i18n.mjs';
 import { buildCompactMessage, buildFallbackMessage } from '../core/message-builder.mjs';
 import { loadLearnedModels, resolveModelProfile } from '../core/model-profiles.mjs';
 import { evaluatePreInvocation } from '../core/policy.mjs';
@@ -178,19 +177,9 @@ export function handlePreInvocation(input, { dataDir, config, nowMs = Date.now()
     nextState.timerReqId = null;
     nextState.timerFireAt = 0;
 
-    // S2 frozen contract: MUST use errorMessage + terminate (NEVER systemMessage.metadata.user_markdown)
+    // S2 verified clean silent terminate: avoid host UI's hardcoded "Error" prefix on errorMessage
+    // and avoid metadata.user_markdown (which host drops along with terminate).
     hookOutput = {
-      injectSteps: [
-        {
-          errorMessage: {
-            userMessage: formatPauseNotice(built.lang, {
-              trigger: decision.trigger,
-              n: telemetry.n,
-              hostThreshold: profile.hostThreshold,
-            }),
-          },
-        },
-      ],
       terminationBehavior: 'terminate',
     };
   }

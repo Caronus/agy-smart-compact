@@ -278,7 +278,7 @@ describe('cdp-client fake WebSocket integration', () => {
 });
 
 describe('hooks E2E subprocess contract', () => {
-  it('pre-invocation emits errorMessage + terminate (no user_markdown) and enqueues request', () => {
+  it('pre-invocation emits clean pure terminate (no errorMessage / no user_markdown) and enqueues request', () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-sc-hook-'));
     const trPath = path.join(tmp, 'transcript.jsonl');
     const lines = [
@@ -319,10 +319,7 @@ describe('hooks E2E subprocess contract', () => {
       });
       assert.equal(r.status, 0);
       const out = JSON.parse(r.stdout.trim());
-      assert.equal(out.terminationBehavior, 'terminate');
-      assert.equal(Array.isArray(out.injectSteps), true);
-      assert.ok(out.injectSteps[0].errorMessage?.userMessage);
-      assert.equal(out.injectSteps[0].systemMessage, undefined); // S2 frozen: NO user_markdown!
+      assert.deepEqual(out, { terminationBehavior: 'terminate' });
 
       const pending = fs.readdirSync(path.join(tmp, 'queue', 'pending'));
       assert.equal(pending.length, 1);
