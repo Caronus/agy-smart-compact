@@ -24,6 +24,7 @@ import {
 } from '../../core/state-store.mjs';
 import { computeTelemetry } from '../../core/telemetry.mjs';
 import { readTranscriptTail } from '../../core/transcript-reader.mjs';
+import { startComposerUi } from './composer-ui.mjs';
 
 function sleep(ms) {
   return new Promise((r) => setTimeout(r, ms));
@@ -490,6 +491,22 @@ async function runDaemon() {
   const dataDir = resolveDataDir(process.env);
   recoverProcessing(dataDir);
   recoverStaleSessions(dataDir);
+  const composerUi = startComposerUi({
+    dataDir,
+    env: process.env,
+    dispatchImpl: dispatchCompact,
+    getRunStateImpl: getConversationRunState,
+  });
+  const cleanup = () => {
+    try {
+      composerUi.stop();
+    } catch {
+      // ignore
+    }
+  };
+  process.once('SIGINT', cleanup);
+  process.once('SIGTERM', cleanup);
+
   let busy = false;
   let tickCount = 0;
 

@@ -41,6 +41,9 @@ export const DEFAULT_CONFIG = Object.freeze({
   anchor: {
     enabled: false,
   },
+  ui: {
+    composerButton: true,
+  },
 });
 
 export function resolveDataDir(env = process.env) {
