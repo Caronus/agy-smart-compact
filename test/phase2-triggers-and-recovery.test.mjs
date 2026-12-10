@@ -21,11 +21,17 @@ import {
   processClaimedRequest,
   recoverStaleSessions,
   runActuatorTick,
+  sweepArmedTimers,
 } from '../sidecars/actuator/actuator.mjs';
 
 const baseNow = Date.parse('2026-12-04T04:00:00Z');
-const geminiProfile = resolveModelProfile('gemini-4-neon-high', { config: DEFAULT_CONFIG });
-const claudeProfile = resolveModelProfile('claude-4-sonnet', { config: DEFAULT_CONFIG });
+const LEGACY_CFG = {
+  ...DEFAULT_CONFIG,
+  triggers: { postTurn: false, preTurn: true, midTask: true, idleEdge: false, turnEnd: false },
+  ratios: { pre: 0.50, mid: 0.85 },
+};
+const geminiProfile = resolveModelProfile('gemini-4-neon-high', { config: LEGACY_CFG });
+const claudeProfile = resolveModelProfile('claude-4-sonnet', { config: LEGACY_CFG });
 
 function writeJsonl(filePath, rows) {
   fs.writeFileSync(filePath, rows.map((r) => JSON.stringify(r)).join('\n') + '\n', 'utf8');
@@ -40,7 +46,7 @@ describe('Phase 2: mid_task safety net & emergency cooldown bypass', () => {
     };
 
     const blockedByCooldown = evaluatePreInvocation({
-      config: DEFAULT_CONFIG,
+      config: LEGACY_CFG,
       profile: geminiProfile,
       telemetry: { n: 450000, h: 0.95, gAvg: 5000, hasActiveAsyncWork: false },
       state: recentState,
@@ -51,7 +57,7 @@ describe('Phase 2: mid_task safety net & emergency cooldown bypass', () => {
     assert.equal(blockedByCooldown.reason, 'cooldown_active');
 
     const emergencyBypass = evaluatePreInvocation({
-      config: DEFAULT_CONFIG,
+      config: LEGACY_CFG,
       profile: geminiProfile,
       telemetry: { n: 490000, h: 0.95, gAvg: 5000, hasActiveAsyncWork: false },
       state: recentState,
@@ -64,7 +70,7 @@ describe('Phase 2: mid_task safety net & emergency cooldown bypass', () => {
 
     // Even at >= 0.95H, active background work still blocks mid_task (S9 zero false triggers)
     const blockedByAsync = evaluatePreInvocation({
-      config: DEFAULT_CONFIG,
+      config: LEGACY_CFG,
       profile: geminiProfile,
       telemetry: { n: 495000, h: 0.95, gAvg: 5000, hasActiveAsyncWork: true },
       state: recentState,
@@ -108,7 +114,7 @@ describe('Phase 2: mid_task safety net & emergency cooldown bypass', () => {
           invocationNum: 3,
           lastUserInput: '', // omitted on invNum > 0
         },
-        { dataDir: tmp, config: DEFAULT_CONFIG, nowMs: baseNow }
+        { dataDir: tmp, config: LEGACY_CFG, nowMs: baseNow }
       );
 
       assert.equal(out.terminationBehavior, 'terminate');
@@ -123,9 +129,9 @@ describe('Phase 2: mid_task safety net & emergency cooldown bypass', () => {
 });
 
 describe('Phase 2: Stop policy (idle_edge & turn_end)', () => {
-  it('produces zero triggers under default config (idleEdge=false, turnEnd=false)', () => {
+  it('produces zero triggers when postTurn=false, idleEdge=false, turnEnd=false', () => {
     const res = evaluateStop({
-      config: DEFAULT_CONFIG,
+      config: LEGACY_CFG,
       profile: geminiProfile,
       telemetry: { n: 255000, h: 0.95, lastStepAt: baseNow - 2000, compactionDetected: false },
       state: {},
@@ -139,8 +145,8 @@ describe('Phase 2: Stop policy (idle_edge & turn_end)', () => {
 
   it('never arms idle_edge or turn_end on TERMINAL_CUSTOM_HOOK or non-idle stop', () => {
     const cfg = {
-      ...DEFAULT_CONFIG,
-      triggers: { ...DEFAULT_CONFIG.triggers, idleEdge: true, turnEnd: true },
+      ...LEGACY_CFG,
+      triggers: { ...LEGACY_CFG.triggers, idleEdge: true, turnEnd: true },
     };
     const r1 = evaluateStop({
       config: cfg,
@@ -165,8 +171,8 @@ describe('Phase 2: Stop policy (idle_edge & turn_end)', () => {
 
   it('enforces idle_edge minHs, expected value E > 0, and computes TTL - marginSec fireAt', () => {
     const cfg = {
-      ...DEFAULT_CONFIG,
-      triggers: { ...DEFAULT_CONFIG.triggers, idleEdge: true },
+      ...LEGACY_CFG,
+      triggers: { ...LEGACY_CFG.triggers, idleEdge: true },
     };
 
     const lowHs = evaluateStop({
@@ -207,8 +213,8 @@ describe('Phase 2: Stop policy (idle_edge & turn_end)', () => {
 
   it('triggers turn_end emergency mode only when enabled and N >= 0.95H', () => {
     const cfg = {
-      ...DEFAULT_CONFIG,
-      triggers: { ...DEFAULT_CONFIG.triggers, turnEnd: true },
+      ...LEGACY_CFG,
+      triggers: { ...LEGACY_CFG.triggers, turnEnd: true },
     };
 
     const below = evaluateStop({
@@ -254,8 +260,8 @@ describe('Phase 2: End-to-end Stop -> PreInvocation cancel -> Actuator recheck &
       ]);
 
       const cfg = {
-        ...DEFAULT_CONFIG,
-        triggers: { ...DEFAULT_CONFIG.triggers, idleEdge: true },
+        ...LEGACY_CFG,
+        triggers: { ...LEGACY_CFG.triggers, idleEdge: true },
       };
 
       // Quick Q&A session (invocationsEma = 1): short follow-up has benefit < 0 for pre_turn
@@ -613,8 +619,8 @@ describe('Phase 2: End-to-end Stop -> PreInvocation cancel -> Actuator recheck &
       assert.equal(listPendingRequests(tmp, 'conv-obs').length, 0);
 
       const teCfg = {
-        ...DEFAULT_CONFIG,
-        triggers: { ...DEFAULT_CONFIG.triggers, turnEnd: true },
+        ...LEGACY_CFG,
+        triggers: { ...LEGACY_CFG.triggers, turnEnd: true },
       };
       handleStop(
         { conversationId: 'conv-dedup', transcriptPath: trPath, terminationReason: 'NO_TOOL_CALL', fullyIdle: true },
@@ -712,6 +718,162 @@ describe('Phase 2: End-to-end Stop -> PreInvocation cancel -> Actuator recheck &
       assert.equal(rTry2.status, 'failed');
       assert.equal(fallbackInvoked, false);
       assert.equal(readSessionState(tmp, 'conv-idle-fail').phase, 'IDLE');
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('v0.2: proactively sweeps armed post_turn timers, defers on other-tab activity, backs off mid_task timeout, and syncs mode=off', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-sc-v02-'));
+    try {
+      // 1. handleStop syncs live telemetry even when mode === 'off'
+      const trOff = path.join(tmp, 'tr-off.jsonl');
+      writeJsonl(trOff, [
+        {
+          step_index: 5,
+          source: 'MODEL',
+          type: 'PLANNER_RESPONSE',
+          status: 'DONE',
+          created_at: new Date(baseNow - 2000).toISOString(),
+          model: 'gemini-4-neon-high',
+          input_tokens: 10000,
+          cache_read_tokens: 340000,
+        },
+      ]);
+      handleStop(
+        { conversationId: 'conv-off', transcriptPath: trOff, terminationReason: 'NO_TOOL_CALL', fullyIdle: true },
+        { dataDir: tmp, config: { ...DEFAULT_CONFIG, mode: 'off' }, nowMs: baseNow }
+      );
+      assert.equal(readSessionState(tmp, 'conv-off').contextTokens, 350000);
+      assert.equal(listPendingRequests(tmp, 'conv-off').length, 0);
+
+      // 2. sweepArmedTimers proactively cancels post_turn_idle when user sends a new message (no PreInvocation needed)
+      const trSweep = path.join(tmp, 'tr-sweep.jsonl');
+      writeJsonl(trSweep, [
+        {
+          step_index: 10,
+          source: 'MODEL',
+          type: 'PLANNER_RESPONSE',
+          status: 'DONE',
+          created_at: new Date(baseNow - 1000).toISOString(),
+          model: 'gemini-4-neon-high',
+          input_tokens: 15000,
+          cache_read_tokens: 405000,
+        },
+      ]);
+      handleStop(
+        { conversationId: 'conv-sweep', transcriptPath: trSweep, terminationReason: 'NO_TOOL_CALL', fullyIdle: true },
+        { dataDir: tmp, config: DEFAULT_CONFIG, nowMs: baseNow }
+      );
+      assert.equal(listPendingRequests(tmp, 'conv-sweep').length, 1);
+      assert.equal(listPendingRequests(tmp, 'conv-sweep')[0].payload.kind, 'post_turn_idle');
+      assert.equal(readSessionState(tmp, 'conv-sweep').phase, 'TIMER');
+
+      // Append new user message to transcript
+      writeJsonl(trSweep, [
+        {
+          step_index: 10,
+          source: 'MODEL',
+          type: 'PLANNER_RESPONSE',
+          status: 'DONE',
+          created_at: new Date(baseNow - 1000).toISOString(),
+          model: 'gemini-4-neon-high',
+          input_tokens: 15000,
+          cache_read_tokens: 405000,
+        },
+        {
+          step_index: 11,
+          source: 'USER_EXPLICIT',
+          type: 'USER_INPUT',
+          status: 'DONE',
+          created_at: new Date(baseNow + 20000).toISOString(),
+          content: 'follow-up question',
+        },
+      ]);
+      const swept = sweepArmedTimers({ dataDir: tmp, nowMs: baseNow + 21000 });
+      assert.equal(swept, 1);
+      assert.equal(listPendingRequests(tmp, 'conv-sweep').length, 0);
+      assert.equal(readSessionState(tmp, 'conv-sweep').phase, 'IDLE');
+
+      // 3. Cross-tab user activity smoothly defers post_turn_idle by 60s without dropping
+      const trDefer = path.join(tmp, 'tr-defer.jsonl');
+      writeJsonl(trDefer, [
+        {
+          step_index: 20,
+          source: 'MODEL',
+          type: 'PLANNER_RESPONSE',
+          status: 'DONE',
+          created_at: new Date(baseNow - 10000).toISOString(),
+          model: 'gemini-4-neon-high',
+          input_tokens: 15000,
+          cache_read_tokens: 410000,
+        },
+      ]);
+      writeSessionState(tmp, 'conv-defer', { phase: 'TIMER', timerReqId: 'req_defer_1', lastStepIdx: 20 });
+      enqueueRequest(tmp, {
+        id: 'req_defer_1',
+        cid: 'conv-defer',
+        kind: 'post_turn_idle',
+        transcriptPath: trDefer,
+        stepIdx: 20,
+        contextTokens: 425000,
+        fireAt: baseNow - 500,
+        deadlineAt: baseNow + 60000,
+        deferrals: 0,
+      });
+      const deferClaim = claimRequest(tmp, listPendingRequests(tmp, 'conv-defer')[0].filename);
+      const deferRes = await processClaimedRequest(deferClaim, {
+        dataDir: tmp,
+        config: DEFAULT_CONFIG,
+        nowMs: baseNow,
+        getRunStateImpl: async () => 'RUN_STATE_IDLE',
+        dispatchImpl: async (args) => {
+          assert.equal(args.yieldIfOtherTabBusy, true);
+          return { ok: false, reason: 'user_active_in_other_tab' };
+        },
+      });
+      assert.equal(deferRes.status, 'deferred');
+      assert.equal(deferRes.fireAt, baseNow + 60000);
+      const deferredQueue = listPendingRequests(tmp, 'conv-defer');
+      assert.equal(deferredQueue.length, 1);
+      assert.equal(deferredQueue[0].payload.deferrals, 1);
+      assert.equal(readSessionState(tmp, 'conv-defer').phase, 'TIMER');
+
+      // 4. mid_task wait_idle_failed:TIMEOUT backs off 10 min without retry storm or spurious fallback wake
+      writeSessionState(tmp, 'conv-goal', { phase: 'PAUSED', lockOwner: 'req_goal', lockExpiresAt: baseNow + 60000 });
+      enqueueRequest(tmp, {
+        id: 'req_goal',
+        cid: 'conv-goal',
+        kind: 'mid_task',
+        transcriptPath: trDefer,
+        stepIdx: 20,
+        contextTokens: 460000,
+        fallbackMessage: 'should not be sent',
+        deadlineAt: baseNow + 60000,
+      });
+      let fallbackRan = false;
+      const goalClaim = claimRequest(tmp, listPendingRequests(tmp, 'conv-goal')[0].filename);
+      const origWait = Date.now;
+      const goalRes = await processClaimedRequest(goalClaim, {
+        dataDir: tmp,
+        config: { ...DEFAULT_CONFIG, maxRetries: 2, fallbackResume: true },
+        nowMs: baseNow,
+        idleWaitTimeoutMs: 40,
+        idlePollMs: 10,
+        getRunStateImpl: async () => 'RUN_STATE_RUNNING',
+        dispatchImpl: async () => ({ ok: false, reason: 'wait_idle_failed:TIMEOUT' }),
+        fallbackImpl: async () => {
+          fallbackRan = true;
+          return { ok: true };
+        },
+      });
+      void origWait;
+      assert.equal(goalRes.status, 'backed_off');
+      assert.equal(fallbackRan, false);
+      assert.equal(listPendingRequests(tmp, 'conv-goal').length, 0);
+      const goalState = readSessionState(tmp, 'conv-goal');
+      assert.equal(goalState.phase, 'IDLE');
+      assert.ok(goalState.midTaskBackoffUntil >= baseNow + 9 * 60 * 1000);
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }

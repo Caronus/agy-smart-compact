@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { toSingleLine } from './message-builder.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SELECTORS_PATH = path.resolve(__dirname, '..', 'profiles', 'ui-selectors.json');
@@ -51,9 +52,15 @@ export async function listTargets(port, { fetchImpl = globalThis.fetch, timeoutM
   return data;
 }
 
-export function pickAppPage(targets, { targetCid = null, selectors = loadSelectors() } = {}) {
+export function listAppPages(targets, { selectors = loadSelectors() } = {}) {
   const re = new RegExp(selectors.pageUrlPattern);
-  const pages = targets.filter((t) => t && t.type === 'page' && typeof t.url === 'string' && re.test(t.url));
+  return (Array.isArray(targets) ? targets : []).filter(
+    (t) => t && t.type === 'page' && typeof t.url === 'string' && re.test(t.url)
+  );
+}
+
+export function pickAppPage(targets, { targetCid = null, selectors = loadSelectors() } = {}) {
+  const pages = listAppPages(targets, { selectors });
   if (pages.length === 0) {
     throw new Error('No Antigravity app page target found in /json/list');
   }
@@ -265,11 +272,30 @@ async function sendEnterKey(sess) {
   });
 }
 
+async function sendBackspaceKey(sess) {
+  await sess.send('Input.dispatchKeyEvent', {
+    type: 'keyDown',
+    key: 'Backspace',
+    code: 'Backspace',
+    windowsVirtualKeyCode: 8,
+    nativeVirtualKeyCode: 8,
+  });
+  await sess.send('Input.dispatchKeyEvent', {
+    type: 'keyUp',
+    key: 'Backspace',
+    code: 'Backspace',
+    windowsVirtualKeyCode: 8,
+    nativeVirtualKeyCode: 8,
+  });
+}
+
 /**
  * Dispatch `/compact` (or `/compact <tailText>`) silently via CDP using all Phase 0 frozen guards:
- * - S6: exact INPUT_SEL, input must be empty, double route check before insertText and before Enter
- * - S5: sidebar click only (no pushState for unlisted views); optional LS runState === RUN_STATE_IDLE check
+ * - S6: exact INPUT_SEL, input must be empty (unless useExistingInputAsTail=true), double route check
+ * - S5: sidebar click only; optional LS runState === RUN_STATE_IDLE check
  * - S3: 2-step Lexical chip sequence (/compact -> Enter -> optional ' ' + tailText -> Enter)
+ * - v0.2: optional yieldIfOtherTabBusy prevents tab-switch flicker while user is active elsewhere;
+ *         optional useExistingInputAsTail converts plain-text draft into `/compact <draft>`.
  */
 export async function dispatchCompact({
   targetCid,
@@ -279,6 +305,9 @@ export async function dispatchCompact({
   selectors = loadSelectors(),
   returnToOriginal = true,
   checkRunState = true,
+  yieldIfOtherTabBusy = false,
+  otherTabIdleGuardMs = 30000,
+  useExistingInputAsTail = false,
   dispatchTimeoutMs = 20000,
   stepDelayMs = 250,
   env = process.env,
@@ -303,12 +332,40 @@ export async function dispatchCompact({
     WebSocketImpl,
   });
 
+  const inputStateExpr = `(() => {
+    const els = Array.from(document.querySelectorAll(${JSON.stringify(selectors.inputSelector)}));
+    const visible = els.filter((el) => {
+      const r = el.getBoundingClientRect();
+      const st = getComputedStyle(el);
+      return r.width > 0 && r.height > 0 && st.visibility !== 'hidden' && st.display !== 'none';
+    });
+    if (visible.length !== 1) return { ok: false, visibleCount: visible.length, len: -1, decorators: -1 };
+    const el = visible[0];
+    const raw = typeof el.value === 'string' ? el.value : (el.textContent || '');
+    const norm = raw.replace(/\\u200B/g, '').trim();
+    const decorators = el.querySelectorAll(${JSON.stringify(selectors.lexicalDecoratorSelector)}).length;
+    return { ok: true, visibleCount: 1, len: norm.length, decorators, norm };
+  })()`;
+
   let origCid = null;
   let switched = false;
 
   try {
     origCid = await getRouteCid(sess, selectors);
     if (origCid !== targetCid) {
+      if (yieldIfOtherTabBusy) {
+        const origInput = await evaluate(sess, inputStateExpr);
+        if (origInput?.ok && (origInput.len > 0 || origInput.decorators > 0)) {
+          return { ok: false, reason: 'other_tab_input_not_empty' };
+        }
+        const lastInputAt = await evaluate(
+          sess,
+          'Number(window.__agySmartCompactLastInputAt) || 0'
+        );
+        if (Number.isFinite(lastInputAt) && lastInputAt > 0 && Date.now() - lastInputAt < otherTabIdleGuardMs) {
+          return { ok: false, reason: 'user_active_in_other_tab' };
+        }
+      }
       const nav = await clickSidebarLink(sess, targetCid, selectors);
       if (!nav.ok) {
         return { ok: false, reason: nav.reason };
@@ -316,33 +373,48 @@ export async function dispatchCompact({
       switched = true;
     }
 
-    // Double check #1: route + unique empty input box
+    // Double check #1: route + unique input box
     const cur1 = await getRouteCid(sess, selectors);
     if (cur1 !== targetCid) {
       return { ok: false, reason: 'route_mismatch_before_insert' };
     }
 
-    const inputStateExpr = `(() => {
-      const els = Array.from(document.querySelectorAll(${JSON.stringify(selectors.inputSelector)}));
-      const visible = els.filter((el) => {
-        const r = el.getBoundingClientRect();
-        const st = getComputedStyle(el);
-        return r.width > 0 && r.height > 0 && st.visibility !== 'hidden' && st.display !== 'none';
-      });
-      if (visible.length !== 1) return { ok: false, visibleCount: visible.length, len: -1, decorators: -1 };
-      const el = visible[0];
-      const raw = typeof el.value === 'string' ? el.value : (el.textContent || '');
-      const norm = raw.replace(/\\u200B/g, '').trim();
-      const decorators = el.querySelectorAll(${JSON.stringify(selectors.lexicalDecoratorSelector)}).length;
-      return { ok: true, visibleCount: 1, len: norm.length, decorators, norm };
-    })()`;
-
+    let effectiveTailText = typeof tailText === 'string' ? tailText.trim() : '';
     const preState = await evaluate(sess, inputStateExpr);
     if (!preState.ok) {
       return { ok: false, reason: `input_not_unique:${preState.visibleCount}` };
     }
     if (preState.len > 0 || preState.decorators > 0) {
-      return { ok: false, reason: 'input_not_empty' };
+      if (!useExistingInputAsTail) {
+        return { ok: false, reason: 'input_not_empty' };
+      }
+      if (preState.decorators > 0) {
+        return { ok: false, reason: 'input_has_decorators' };
+      }
+      const draftSingle = toSingleLine(preState.norm);
+      await evaluate(
+        sess,
+        `(() => {
+          const el = document.querySelector(${JSON.stringify(selectors.inputSelector)});
+          if (!el) return false;
+          el.focus();
+          try {
+            const range = document.createRange();
+            range.selectNodeContents(el);
+            const sel = window.getSelection();
+            sel.removeAllRanges();
+            sel.addRange(range);
+          } catch {}
+          return true;
+        })()`
+      );
+      await sendBackspaceKey(sess);
+      await sleep(Math.min(120, Math.max(40, stepDelayMs)));
+      const afterClear = await evaluate(sess, inputStateExpr);
+      if (!afterClear.ok || afterClear.len > 0 || afterClear.decorators > 0) {
+        return { ok: false, reason: 'draft_clear_failed' };
+      }
+      effectiveTailText = effectiveTailText ? `${effectiveTailText} ${draftSingle}` : draftSingle;
     }
 
     // Focus input without Page.bringToFront
@@ -382,8 +454,8 @@ export async function dispatchCompact({
         return { ok: false, reason: 'route_mismatch_before_second_enter' };
       }
 
-      if (tailText && tailText.trim()) {
-        await sess.send('Input.insertText', { text: ` ${tailText.trim()}` });
+      if (effectiveTailText) {
+        await sess.send('Input.insertText', { text: ` ${effectiveTailText}` });
         await sleep(stepDelayMs);
         const cur4 = await getRouteCid(sess, selectors);
         if (cur4 !== targetCid) {
@@ -393,7 +465,7 @@ export async function dispatchCompact({
 
       await sendEnterKey(sess);
       await sleep(Math.max(stepDelayMs, 500));
-      method = tailText ? 'chip_tail_enter_twice' : 'enter_twice';
+      method = effectiveTailText ? 'chip_tail_enter_twice' : 'enter_twice';
     }
 
     const finalState = await evaluate(sess, inputStateExpr);
@@ -404,6 +476,7 @@ export async function dispatchCompact({
       reason: cleared ? 'dispatched' : 'input_not_cleared_after_submit',
       method,
       switched,
+      usedDraft: Boolean(useExistingInputAsTail && preState.len > 0),
       submitAtISO: new Date().toISOString(),
     };
   } finally {

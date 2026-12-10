@@ -1,7 +1,7 @@
 {
   "name": "agy-smart-compact",
-  "version": "0.1.0",
-  "description": "Cache-aware automatic context compaction plugin for Google Antigravity desktop",
+  "version": "0.2.0",
+  "description": "Non-intrusive post-turn automatic context compaction plugin with composer UI controls for Google Antigravity desktop",
   "type": "module",
   "license": "MIT",
   "engines": {

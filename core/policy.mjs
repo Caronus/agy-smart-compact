@@ -45,6 +45,9 @@ export function evaluatePreInvocation({
   if (mode === 'off') {
     return { trigger: null, action: 'allow', reason: 'mode_off', metrics: null };
   }
+  if (state?.autoMuted) {
+    return { trigger: null, action: 'allow', reason: 'session_auto_muted', metrics: null };
+  }
 
   const invNum = typeof hookInput.invocationNum === 'number' ? hookInput.invocationNum : 0;
   const lastUserInput = typeof hookInput.lastUserInput === 'string' ? hookInput.lastUserInput : '';
@@ -143,6 +146,12 @@ export function evaluatePreInvocation({
   if (!config?.triggers?.midTask) {
     return { trigger: null, action: 'allow', reason: 'mid_task_disabled', metrics };
   }
+  if (telemetry?.stopHookBlockingTermination) {
+    return { trigger: null, action: 'allow', reason: 'stop_hook_blocking_guard', metrics };
+  }
+  if (Number.isFinite(state?.midTaskBackoffUntil) && nowMs < state.midTaskBackoffUntil) {
+    return { trigger: null, action: 'allow', reason: 'mid_task_backoff_active', metrics };
+  }
   const emergencyBypass = n >= profile.thresholds.emergency;
   if (cooldownActive && !emergencyBypass) {
     return { trigger: null, action: 'allow', reason: 'cooldown_active', metrics };
@@ -164,8 +173,11 @@ export function evaluatePreInvocation({
 
 /**
  * Pure policy state machine (zero I/O) for Stop hook decisions:
- * - turn_end (default OFF, emergency >= 0.95H)
- * - idle_edge (default OFF per Plan A / D11, TTL-edge warm compaction with expected value E > 0)
+ * - turn_end (legacy emergency, default OFF, >= 0.95H)
+ * - post_turn (v0.2 default ON, Scheme A):
+ *     * Tier 1: post_turn_immediate when N >= postTurnImmediate (e.g. 85%/88%), 15s debounce
+ *     * Tier 2: post_turn_idle when N >= postTurnIdle (e.g. 70%/80%), TTL-edge silent timer (~13m Gemini / ~4m Claude)
+ * - idle_edge (legacy cost-E-gated TTL-edge, default OFF)
  */
 export function evaluateStop({
   config,
@@ -179,6 +191,9 @@ export function evaluateStop({
   const mode = config?.mode || 'auto';
   if (mode === 'off') {
     return { trigger: null, action: 'allow', reason: 'mode_off', metrics: null };
+  }
+  if (state?.autoMuted) {
+    return { trigger: null, action: 'allow', reason: 'session_auto_muted', metrics: null };
   }
 
   const terminationReason = typeof hookInput.terminationReason === 'string' ? hookInput.terminationReason : '';
@@ -199,8 +214,11 @@ export function evaluateStop({
     return { trigger: null, action: 'allow', reason: 'dispatch_in_flight', metrics: null };
   }
 
-  if (telemetry?.compactionDetected) {
+  if (telemetry?.compactionDetected || telemetry?.compactedSinceLastPlanner) {
     return { trigger: null, action: 'allow', reason: 'compaction_just_occurred', metrics: null };
+  }
+  if (telemetry?.hasActiveAsyncWork) {
+    return { trigger: null, action: 'allow', reason: 'active_async_work_guard', metrics: null };
   }
 
   const n = Number(telemetry?.n) || 0;
@@ -223,6 +241,8 @@ export function evaluateStop({
 
   const idleMinRatio = Number.isFinite(config?.idleEdge?.minRatio) ? config.idleEdge.minRatio : 0.50;
   const idleMinThreshold = clampThreshold(profile.hostThreshold * idleMinRatio);
+  const tPostIdle = profile.thresholds?.postTurnIdle ?? null;
+  const tPostImmediate = profile.thresholds?.postTurnImmediate ?? clampThreshold(profile.hostThreshold * 0.88);
 
   const metrics = {
     n,
@@ -232,6 +252,8 @@ export function evaluateStop({
     pc,
     ttlSec: profile.ttlSec,
     hostThreshold: profile.hostThreshold,
+    tPostIdle,
+    tPostImmediate,
     tIdleEdge: idleMinThreshold,
     tEmergency: profile.thresholds.emergency,
     ...expectedVal,
@@ -241,7 +263,7 @@ export function evaluateStop({
     return { trigger: null, action: 'allow', reason: 'context_too_small', metrics };
   }
 
-  // Priority 1: turn_end emergency mode (default OFF, bypasses cooldown at >= 0.95H)
+  // Priority 1: legacy turn_end emergency mode (default OFF, bypasses cooldown at >= 0.95H)
   if (config?.triggers?.turnEnd) {
     if (n >= profile.thresholds.emergency) {
       return {
@@ -253,7 +275,52 @@ export function evaluateStop({
     }
   }
 
-  // Priority 2: optional idle_edge (default OFF per Plan A / D11)
+  // Priority 2: v0.2 Scheme A post-turn non-intrusive compaction (default ON)
+  if (config?.triggers?.postTurn) {
+    const cooldownActive = isCooldownActive({ config, state, n, nowMs });
+    const emergencyBypass = n >= profile.thresholds.emergency;
+
+    // Tier 1: High-watermark immediate silent compact (15s debounce, bypasses cooldown at >= 0.95H)
+    if (n >= tPostImmediate) {
+      if (cooldownActive && !emergencyBypass) {
+        return { trigger: null, action: 'allow', reason: 'cooldown_active', metrics };
+      }
+      const debounceSec = Math.max(
+        5,
+        Number(profile.postTurn?.immediateDebounceSec ?? config?.postTurn?.immediateDebounceSec ?? 15)
+      );
+      const fireAt = nowMs + debounceSec * 1000;
+      return {
+        trigger: 'post_turn_immediate',
+        action: mode === 'observe' ? 'observe_only' : 'schedule_timer',
+        reason:
+          emergencyBypass && cooldownActive
+            ? 'post_turn_immediate_emergency_bypass'
+            : 'post_turn_high_watermark_immediate',
+        fireAt,
+        metrics,
+      };
+    }
+
+    // Tier 2: Preset idle silent compact (TTL-edge ~13m Gemini / ~4m Claude)
+    if (tPostIdle !== null && n >= tPostIdle) {
+      if (cooldownActive) {
+        return { trigger: null, action: 'allow', reason: 'cooldown_active', metrics };
+      }
+      const delaySec = Math.max(30, Number(profile.postTurn?.idleDelaySec ?? 780));
+      const baseAt = Number.isFinite(telemetry?.lastStepAt) && telemetry.lastStepAt > 0 ? telemetry.lastStepAt : nowMs;
+      const fireAt = Math.max(nowMs + 15000, baseAt + delaySec * 1000);
+      return {
+        trigger: 'post_turn_idle',
+        action: mode === 'observe' ? 'observe_only' : 'schedule_timer',
+        reason: 'post_turn_idle_armed',
+        fireAt,
+        metrics,
+      };
+    }
+  }
+
+  // Priority 3: legacy optional idle_edge (default OFF)
   if (config?.triggers?.idleEdge) {
     if (isCooldownActive({ config, state, n, nowMs })) {
       return { trigger: null, action: 'allow', reason: 'cooldown_active', metrics };

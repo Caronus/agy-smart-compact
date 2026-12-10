@@ -91,7 +91,7 @@ export function validatePackage(repoRoot = DEFAULT_REPO_ROOT) {
     errors.push(`Invalid plugin.json: ${err.message}`);
   }
 
-  // 3. hooks.json contract (D12: PreInvocation & Stop only)
+  // 3. hooks.json contract (v0.2: Stop required; PreInvocation optional; SessionStart forbidden)
   try {
     const hooks = JSON.parse(fs.readFileSync(path.join(repoRoot, 'hooks.json'), 'utf8'));
     const pluginHooks = hooks[plugin?.name || 'agy-smart-compact'];
@@ -102,17 +102,17 @@ export function validatePackage(repoRoot = DEFAULT_REPO_ROOT) {
       if (eventNames.includes('SessionStart')) {
         errors.push('hooks.json must not register SessionStart (D12 latency budget)');
       }
-      for (const ev of ['PreInvocation', 'Stop']) {
-        if (!Array.isArray(pluginHooks[ev]) || pluginHooks[ev].length === 0) {
-          errors.push(`hooks.json missing ${ev} registration`);
-        } else {
-          for (const h of pluginHooks[ev]) {
-            const cmd = String(h.command || '').trim();
-            const expectedScript = ev === 'PreInvocation' ? 'hooks/pre-invocation.mjs' : 'hooks/stop.mjs';
-            const expectedBase = path.posix.basename(expectedScript);
-            if (!cmd.includes(expectedBase) || !fs.existsSync(path.join(repoRoot, expectedScript))) {
-              errors.push(`Hook ${ev} script not found or mismatched: ${cmd}`);
-            }
+      if (!Array.isArray(pluginHooks.Stop) || pluginHooks.Stop.length === 0) {
+        errors.push('hooks.json missing Stop registration');
+      }
+      for (const ev of ['Stop', 'PreInvocation']) {
+        if (!Array.isArray(pluginHooks[ev])) continue;
+        for (const h of pluginHooks[ev]) {
+          const cmd = String(h.command || '').trim();
+          const expectedScript = ev === 'PreInvocation' ? 'hooks/pre-invocation.mjs' : 'hooks/stop.mjs';
+          const expectedBase = path.posix.basename(expectedScript);
+          if (!cmd.includes(expectedBase) || !fs.existsSync(path.join(repoRoot, expectedScript))) {
+            errors.push(`Hook ${ev} script not found or mismatched: ${cmd}`);
           }
         }
       }

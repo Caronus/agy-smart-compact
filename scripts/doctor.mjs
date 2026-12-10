@@ -9,7 +9,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { discoverCdpPort, listTargets, pickAppPage } from '../core/cdp-client.mjs';
+import { discoverCdpPort, listAppPages, listTargets } from '../core/cdp-client.mjs';
 import { loadConfig, resolveDataDir } from '../core/config.mjs';
 import { loadLearnedBehavior, loadLearnedModels } from '../core/model-profiles.mjs';
 
@@ -90,7 +90,7 @@ export async function runDoctor({
   checks.push({
     name: 'config_and_data',
     status: 'ok',
-    detail: `mode=${config.mode}, triggers={preTurn:${config.triggers.preTurn}, midTask:${config.triggers.midTask}, idleEdge:${config.triggers.idleEdge}, turnEnd:${config.triggers.turnEnd}}, learnedModels=${learnedModelCount}, behaviorSamples=${learnedBehavior.samples}`,
+    detail: `mode=${config.mode}, preset=${config.preset || 'conservative'}, triggers={postTurn:${config.triggers.postTurn}, preTurn:${config.triggers.preTurn}, midTask:${config.triggers.midTask}, idleEdge:${config.triggers.idleEdge}, turnEnd:${config.triggers.turnEnd}}, learnedModels=${learnedModelCount}, behaviorSamples=${learnedBehavior.samples}`,
     dataDir,
   });
 
@@ -115,12 +115,16 @@ export async function runDoctor({
   if (checkNetwork && discoveredPort !== null) {
     try {
       const targets = await listTargets(discoveredPort, { fetchImpl, timeoutMs: 3000 });
-      const appPage = pickAppPage(targets);
+      const appPages = listAppPages(targets);
+      if (appPages.length === 0) {
+        throw new Error('No Antigravity app page target found in /json/list');
+      }
       checks.push({
         name: 'cdp_target_probe',
         status: 'ok',
-        detail: `Reachable (${targets.length} targets; Antigravity app page matched)`,
-        hasAppPage: Boolean(appPage),
+        detail: `Reachable (${targets.length} targets; ${appPages.length} Antigravity app window(s) matched)`,
+        hasAppPage: true,
+        appWindowCount: appPages.length,
       });
     } catch (err) {
       checks.push({

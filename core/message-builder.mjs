@@ -51,7 +51,12 @@ export function buildCompactMessage({
   const effectiveLang = detectLang(lang, lastUserInput);
   const slashCmd = '/compact';
 
-  if (kind === 'idle_edge' || kind === 'turn_end') {
+  if (
+    kind === 'idle_edge' ||
+    kind === 'turn_end' ||
+    kind === 'post_turn_idle' ||
+    kind === 'post_turn_immediate'
+  ) {
     return { slashCmd, tailText: '', fullText: slashCmd, lang: effectiveLang };
   }
 

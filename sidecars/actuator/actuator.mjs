@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { recordCompactionSample } from '../../core/calibration.mjs';
@@ -19,6 +20,7 @@ import {
   appendDecisionLog,
   hashCid,
   listSessionStateFiles,
+  prunePluginData,
   readSessionState,
   writeSessionState,
 } from '../../core/state-store.mjs';
@@ -145,12 +147,22 @@ const KIND_PRIORITY = {
   pre_turn: 0,
   mid_task: 0,
   turn_end: 1,
-  idle_edge: 2,
+  post_turn_immediate: 2,
+  post_turn_idle: 3,
+  idle_edge: 4,
 };
+
+const TIMER_KINDS = new Set(['post_turn_idle', 'post_turn_immediate', 'idle_edge']);
+const MID_TASK_TIMEOUT_BACKOFF_MS = 10 * 60 * 1000;
 
 function isUserBusyReason(reason) {
   const r = String(reason || '');
   return r === 'input_not_empty' || r.startsWith('conversation_not_idle:');
+}
+
+function isDeferrableBusyReason(reason) {
+  const r = String(reason || '');
+  return r === 'other_tab_input_not_empty' || r === 'user_active_in_other_tab';
 }
 
 /**
@@ -160,7 +172,7 @@ export function recoverStaleSessions(dataDir, { nowMs = Date.now() } = {}) {
   const pending = listPendingRequests(dataDir);
   const pendingCids = new Set(pending.map((p) => p.payload.cid));
   const pendingTimerIds = new Set(
-    pending.filter((p) => p.payload.kind === 'idle_edge' && p.payload.id).map((p) => p.payload.id)
+    pending.filter((p) => TIMER_KINDS.has(p.payload.kind) && p.payload.id).map((p) => p.payload.id)
   );
 
   let recovered = 0;
@@ -184,6 +196,7 @@ export function recoverStaleSessions(dataDir, { nowMs = Date.now() } = {}) {
       state.phase = 'IDLE';
       state.timerReqId = null;
       state.timerFireAt = 0;
+      state.timerKind = null;
       dirty = true;
     }
 
@@ -196,14 +209,17 @@ export function recoverStaleSessions(dataDir, { nowMs = Date.now() } = {}) {
 }
 
 /**
- * Phase 2 pre-dispatch recheck for non-pausing triggers (idle_edge / turn_end):
- * verify no new steps occurred, no active async work, not superseded, and host runState is IDLE.
+ * Phase 2 / v0.2 pre-dispatch recheck for non-pausing triggers (post_turn_* / idle_edge / turn_end):
+ * verify not muted, no new steps occurred, no active async work, not superseded, and host runState is IDLE.
  */
 async function recheckNonPausingRequest(req, state, { readTailImpl, getRunStateImpl }) {
+  if (state.autoMuted) {
+    return { ok: false, reason: 'session_auto_muted' };
+  }
   if ((state.phase === 'PAUSED' || state.phase === 'DISPATCHING') && state.lockOwner !== req.id) {
     return { ok: false, reason: 'superseded_by_active_dispatch' };
   }
-  if (req.kind === 'idle_edge' && state.timerReqId && state.timerReqId !== req.id) {
+  if (TIMER_KINDS.has(req.kind) && state.timerReqId && state.timerReqId !== req.id) {
     return { ok: false, reason: 'superseded_by_newer_timer' };
   }
   if (
@@ -223,6 +239,7 @@ async function recheckNonPausingRequest(req, state, { readTailImpl, getRunStateI
       }
       if (
         tel.compactionDetected ||
+        tel.compactedSinceLastPlanner ||
         (Number.isFinite(req.contextTokens) &&
           req.contextTokens > 0 &&
           tel.n > 0 &&
@@ -248,6 +265,71 @@ async function recheckNonPausingRequest(req, state, { readTailImpl, getRunStateI
   return { ok: true };
 }
 
+/**
+ * Proactively cancel future-scheduled armed timers as soon as the user starts a new turn
+ * or mutes the conversation (replaces per-step PreInvocation hook cancellation with zero latency).
+ */
+export function sweepArmedTimers({ dataDir, nowMs = Date.now(), readTailImpl = readTranscriptTail }) {
+  let cancelled = 0;
+  for (const filename of listPendingFiles(dataDir)) {
+    const req = readPendingPayload(dataDir, filename);
+    if (!req || !TIMER_KINDS.has(req.kind)) continue;
+    if (!Number.isFinite(req.fireAt) || nowMs >= req.fireAt) continue;
+
+    const state = readSessionState(dataDir, req.cid);
+    let cancelReason = null;
+    if (state.autoMuted) {
+      cancelReason = 'session_auto_muted';
+    } else if (state.phase === 'TIMER' && state.timerReqId && state.timerReqId !== req.id) {
+      cancelReason = 'superseded_by_newer_timer';
+    } else if (Number.isFinite(req.stepIdx) && Number.isFinite(state.lastStepIdx) && state.lastStepIdx > req.stepIdx) {
+      cancelReason = 'new_steps_since_armed';
+    } else if (req.transcriptPath && fs.existsSync(req.transcriptPath)) {
+      try {
+        const st = fs.statSync(req.transcriptPath);
+        const unchanged =
+          st.size === state.lastTranscriptSize &&
+          Math.round(st.mtimeMs) === Math.round(state.lastTranscriptMtimeMs);
+        if (!unchanged) {
+          const tail = readTailImpl(req.transcriptPath);
+          if (tail.exists) {
+            const tel = computeTelemetry(tail.steps);
+            if (tel.compactionDetected || tel.compactedSinceLastPlanner) {
+              cancelReason = 'already_compacted';
+            } else if (Number.isFinite(req.stepIdx) && tel.lastStepIdx > req.stepIdx) {
+              cancelReason = 'new_steps_since_armed';
+            }
+          }
+        }
+      } catch {
+        // ignore transient read error; recheck will verify at fireAt
+      }
+    }
+
+    if (!cancelReason) continue;
+    const claimed = claimRequest(dataDir, filename);
+    if (!claimed) continue;
+    cancelRequest(dataDir, filename, { reason: cancelReason });
+    const latest = readSessionState(dataDir, req.cid);
+    if (latest.phase === 'TIMER' && (!latest.timerReqId || latest.timerReqId === req.id)) {
+      latest.phase = 'IDLE';
+      latest.timerReqId = null;
+      latest.timerFireAt = 0;
+      latest.timerKind = null;
+      writeSessionState(dataDir, req.cid, latest);
+    }
+    appendDecisionLog(dataDir, {
+      cidHash: hashCid(req.cid),
+      hook: 'Actuator',
+      trigger: req.kind,
+      action: 'cancelled',
+      reason: cancelReason,
+    });
+    cancelled++;
+  }
+  return cancelled;
+}
+
 export async function processClaimedRequest(
   claimed,
   {
@@ -258,6 +340,8 @@ export async function processClaimedRequest(
     readTailImpl = readTranscriptTail,
     verifyImpl = verifyCompaction,
     fallbackImpl = runFallbackAgentApi,
+    idleWaitTimeoutMs = 15000,
+    idlePollMs = 1000,
     nowMs = Date.now(),
   }
 ) {
@@ -281,6 +365,7 @@ export async function processClaimedRequest(
         state.phase = 'IDLE';
         state.timerReqId = null;
         state.timerFireAt = 0;
+        state.timerKind = null;
         writeSessionState(dataDir, cid, state);
       }
       cancelRequest(dataDir, filename, { reason: recheck.reason });
@@ -301,7 +386,7 @@ export async function processClaimedRequest(
   writeSessionState(dataDir, cid, state);
 
   const idleRes = needsResume
-    ? await waitForIdle(cid, { maxWaitMs: 15000, getRunStateImpl })
+    ? await waitForIdle(cid, { maxWaitMs: idleWaitTimeoutMs, pollMs: idlePollMs, getRunStateImpl })
     : { idle: true, runState: 'RUN_STATE_IDLE' };
 
   let dispatchRes;
@@ -316,13 +401,68 @@ export async function processClaimedRequest(
         portConfig: config.cdp?.port ?? 'auto',
         dispatchTimeoutMs: (config.cdp?.dispatchTimeoutSec ?? 20) * 1000,
         checkRunState: false,
+        yieldIfOtherTabBusy: !needsResume,
       });
     } catch (err) {
       dispatchRes = { ok: false, reason: err?.message || 'dispatch_exception' };
     }
   }
 
-  // Non-pausing triggers (idle_edge / turn_end) immediately yield if the user is typing or active
+  // Non-pausing triggers defer smoothly when user is actively typing/clicking in another tab
+  if (!dispatchRes.ok && !needsResume && isDeferrableBusyReason(dispatchRes.reason)) {
+    const maxDeferrals = Math.max(0, Number(config.postTurn?.maxDeferrals ?? 5));
+    const deferDelayMs = Math.max(15, Number(config.postTurn?.deferDelaySec ?? 60)) * 1000;
+    const nextDeferrals = (req.deferrals || 0) + 1;
+    const latest = readSessionState(dataDir, cid);
+
+    if (nextDeferrals <= maxDeferrals) {
+      const nextFireAt = nowMs + deferDelayMs;
+      const verifyTimeoutMs = Math.max(30, Number(config.verifyTimeoutSec || 180)) * 1000;
+      latest.phase = 'TIMER';
+      latest.lockOwner = null;
+      latest.lockExpiresAt = 0;
+      latest.timerReqId = req.id;
+      latest.timerFireAt = nextFireAt;
+      latest.timerKind = req.kind;
+      writeSessionState(dataDir, cid, latest);
+
+      requeueRequest(dataDir, filename, {
+        ...req,
+        fireAt: nextFireAt,
+        deadlineAt: Math.max(req.deadlineAt || 0, nextFireAt + verifyTimeoutMs),
+        deferrals: nextDeferrals,
+      });
+      appendDecisionLog(dataDir, {
+        cidHash: hashCid(cid),
+        hook: 'Actuator',
+        trigger: req.kind,
+        action: 'deferred',
+        reason: dispatchRes.reason,
+        deferrals: nextDeferrals,
+        fireAt: nextFireAt,
+      });
+      return { status: 'deferred', reason: dispatchRes.reason, fireAt: nextFireAt };
+    }
+
+    latest.phase = 'IDLE';
+    latest.lockOwner = null;
+    latest.lockExpiresAt = 0;
+    latest.timerReqId = null;
+    latest.timerFireAt = 0;
+    latest.timerKind = null;
+    writeSessionState(dataDir, cid, latest);
+    cancelRequest(dataDir, filename, { reason: `max_deferrals_exceeded:${dispatchRes.reason}` });
+    appendDecisionLog(dataDir, {
+      cidHash: hashCid(cid),
+      hook: 'Actuator',
+      trigger: req.kind,
+      action: 'cancelled',
+      reason: `max_deferrals_exceeded:${dispatchRes.reason}`,
+    });
+    return { status: 'cancelled', reason: 'max_deferrals_exceeded' };
+  }
+
+  // Non-pausing triggers (post_turn_* / idle_edge / turn_end) immediately yield if the target conversation is busy
   if (!dispatchRes.ok && !needsResume && isUserBusyReason(dispatchRes.reason)) {
     const latest = readSessionState(dataDir, cid);
     latest.phase = 'IDLE';
@@ -330,6 +470,7 @@ export async function processClaimedRequest(
     latest.lockExpiresAt = 0;
     latest.timerReqId = null;
     latest.timerFireAt = 0;
+    latest.timerKind = null;
     writeSessionState(dataDir, cid, latest);
 
     cancelRequest(dataDir, filename, { reason: dispatchRes.reason });
@@ -351,12 +492,16 @@ export async function processClaimedRequest(
     if (verifyRes.verified) {
       const latest = readSessionState(dataDir, cid);
       latest.lastCompactionAt = Date.now();
+      latest.lastCompactionPreTokens = req.contextTokens || latest.contextTokens || 0;
       latest.lastCompactionTokens = verifyRes.postTokens || 0;
+      latest.contextTokens = verifyRes.postTokens || 0;
+      latest.midTaskBackoffUntil = 0;
       latest.phase = 'IDLE';
       latest.lockOwner = null;
       latest.lockExpiresAt = 0;
       latest.timerReqId = null;
       latest.timerFireAt = 0;
+      latest.timerKind = null;
       writeSessionState(dataDir, cid, latest);
 
       completeRequest(dataDir, filename, { dispatch: dispatchRes, verify: verifyRes });
@@ -386,13 +531,38 @@ export async function processClaimedRequest(
     dispatchRes = { ok: false, reason: verifyRes.reason || 'verify_failed' };
   }
 
+  // S13 fix: if waitForIdle timed out on mid_task (e.g. /goal Stop hook blocked termination and resumed the agent),
+  // the conversation is ALREADY running. Do NOT retry storm or inject fallback wake; apply a 10-min mid_task backoff.
+  if (needsResume && req.kind === 'mid_task' && dispatchRes.reason === 'wait_idle_failed:TIMEOUT') {
+    const backoffState = readSessionState(dataDir, cid);
+    backoffState.phase = 'IDLE';
+    backoffState.lockOwner = null;
+    backoffState.lockExpiresAt = 0;
+    backoffState.timerReqId = null;
+    backoffState.timerFireAt = 0;
+    backoffState.timerKind = null;
+    backoffState.midTaskBackoffUntil = nowMs + MID_TASK_TIMEOUT_BACKOFF_MS;
+    writeSessionState(dataDir, cid, backoffState);
+
+    failRequest(dataDir, filename, { reason: dispatchRes.reason, backoffUntil: backoffState.midTaskBackoffUntil });
+    appendDecisionLog(dataDir, {
+      cidHash: hashCid(cid),
+      hook: 'Actuator',
+      trigger: req.kind,
+      action: 'backed_off',
+      reason: dispatchRes.reason,
+      backoffUntil: backoffState.midTaskBackoffUntil,
+    });
+    return { status: 'backed_off', reason: dispatchRes.reason };
+  }
+
   // Retry if attempts remain and before hard deadline
   const baseMaxRetries = Number.isFinite(config.maxRetries) ? config.maxRetries : 1;
   const allowedRetries = needsResume ? baseMaxRetries : Math.min(1, baseMaxRetries);
   if ((req.attempt || 0) < allowedRetries && nowMs < (req.deadlineAt || Infinity)) {
     if (!needsResume) {
       const retryState = readSessionState(dataDir, cid);
-      retryState.phase = req.kind === 'idle_edge' ? 'TIMER' : 'IDLE';
+      retryState.phase = TIMER_KINDS.has(req.kind) ? 'TIMER' : 'IDLE';
       retryState.lockOwner = null;
       retryState.lockExpiresAt = 0;
       writeSessionState(dataDir, cid, retryState);
@@ -416,6 +586,7 @@ export async function processClaimedRequest(
   finalState.lockExpiresAt = 0;
   finalState.timerReqId = null;
   finalState.timerFireAt = 0;
+  finalState.timerKind = null;
   writeSessionState(dataDir, cid, finalState);
 
   let fallbackRes = null;
@@ -450,6 +621,9 @@ export async function runActuatorTick({
   fallbackImpl = runFallbackAgentApi,
 }) {
   if (!config || config.mode === 'off') return [];
+
+  // Proactively cancel future armed timers if user resumed or muted the conversation
+  sweepArmedTimers({ dataDir, nowMs, readTailImpl });
 
   const ready = [];
   for (const filename of listPendingFiles(dataDir)) {
@@ -491,6 +665,11 @@ async function runDaemon() {
   const dataDir = resolveDataDir(process.env);
   recoverProcessing(dataDir);
   recoverStaleSessions(dataDir);
+  try {
+    prunePluginData(dataDir, { retention: loadConfig(dataDir, process.env).retention });
+  } catch {
+    // Best-effort startup maintenance cleanup
+  }
   const composerUi = startComposerUi({
     dataDir,
     env: process.env,
@@ -515,8 +694,15 @@ async function runDaemon() {
     busy = true;
     try {
       const config = loadConfig(dataDir, process.env);
-      if (config.mode === 'off') return;
       tickCount++;
+      if (tickCount % 3600 === 0) {
+        try {
+          prunePluginData(dataDir, { retention: config.retention });
+        } catch {
+          // Best-effort hourly maintenance cleanup
+        }
+      }
+      if (config.mode === 'off') return;
       if (tickCount % 60 === 0) {
         recoverStaleSessions(dataDir);
       }

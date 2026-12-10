@@ -7,17 +7,21 @@ const SUBAGENT_CREATED_RE = /Created the following subagent:/i;
 const SUBAGENT_CID_RE = /\b([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\b/i;
 const MSG_SENDER_RE = /\[Message\][^\n]*?\bsender=([^\s\]]+)/i;
 const RESTART_NOTICE_RE = /\[Notice\]\s+All your subagents and background tasks have been stopped/i;
+const STOP_HOOK_BLOCKED_RE = /Stop hook blocked termination:/i;
+const KILLED_SUBAGENTS_RE = /Successfully killed\s+\d+\s+subagent/i;
 const UNKNOWN_ASYNC_TOOLS = new Set(['run_workflow', 'swarm']);
 
 /**
  * S9 rule set: maintain open background task-id set & open subagent cid set.
  * Conservative: unknown async tools or unparseable RUNNING steps return active = true.
+ * S13 rule: detect external Stop hooks (e.g. /goal) blocking termination in the current turn.
  */
 export function detectActiveAsyncWork(steps) {
   const openTasks = new Set();
   const openSubagents = new Set();
   let unparseableRunning = false;
   let unknownAsyncInCurrentTurn = false;
+  let stopHookBlockingTermination = false;
 
   // Find start index of current turn (last USER_EXPLICIT|USER_INPUT)
   let currentTurnStart = 0;
@@ -39,6 +43,9 @@ export function detectActiveAsyncWork(steps) {
         unparseableRunning = false;
         unknownAsyncInCurrentTurn = false;
         continue;
+      }
+      if (idx >= currentTurnStart && STOP_HOOK_BLOCKED_RE.test(txt)) {
+        stopHookBlockingTermination = true;
       }
       const m = MSG_SENDER_RE.exec(txt);
       if (m) {
@@ -76,6 +83,8 @@ export function detectActiveAsyncWork(steps) {
         } else {
           unparseableRunning = true;
         }
+      } else if (st.status === 'DONE' && KILLED_SUBAGENTS_RE.test(txt) && openSubagents.size === 1) {
+        openSubagents.clear();
       }
     }
   }
@@ -85,6 +94,7 @@ export function detectActiveAsyncWork(steps) {
 
   return {
     hasActiveAsyncWork,
+    stopHookBlockingTermination,
     openTaskCount: openTasks.size,
     openSubagentCount: openSubagents.size,
     unparseableRunning,
@@ -110,6 +120,9 @@ export function computeTelemetry(steps, prevState = null) {
 
   let lastStep = null;
   let lastCheckpoint = null;
+  let lastCheckpointPreTokens = 0;
+  let lastCheckpointAt = 0;
+  let compactedSinceLastPlanner = false;
   let lastUserInputText = '';
   let lastUserInputMedia = [];
   let compactionDetected = false;
@@ -140,9 +153,14 @@ export function computeTelemetry(steps, prevState = null) {
 
     if (st.isCheckpoint) {
       lastCheckpoint = st;
+      lastCheckpointPreTokens = prevPlannerN || st.n || (n > 0 ? n : lastCheckpointPreTokens);
+      if (st.t !== null) lastCheckpointAt = st.t;
       if (isNewStep) {
         compactionDetected = true;
       }
+      compactedSinceLastPlanner = true;
+      n = 0;
+      h = 0;
       prevPlannerN = null;
       growthSamples.length = 0;
       continue;
@@ -160,6 +178,8 @@ export function computeTelemetry(steps, prevState = null) {
             if (isNewStep) {
               compactionDetected = true;
             }
+            lastCheckpointPreTokens = prevPlannerN;
+            if (st.t !== null) lastCheckpointAt = st.t;
             growthSamples.length = 0;
           } else if (st.n > prevPlannerN) {
             growthSamples.push(st.n - prevPlannerN);
@@ -167,6 +187,7 @@ export function computeTelemetry(steps, prevState = null) {
         }
         prevPlannerN = st.n;
         prevPlannerModel = st.model || prevPlannerModel;
+        compactedSinceLastPlanner = false;
         n = st.n;
         h = st.crTok !== null ? Math.max(0, Math.min(1, st.crTok / st.n)) : 0;
       }
@@ -200,7 +221,10 @@ export function computeTelemetry(steps, prevState = null) {
     lastUserInputText,
     lastUserInputMedia,
     compactionDetected,
+    compactedSinceLastPlanner,
     lastCheckpointStepIdx: lastCheckpoint?.i ?? null,
+    lastCheckpointPreTokens,
+    lastCheckpointAt,
     lastCheckpointHs:
       lastCheckpoint && lastCheckpoint.n > 0 && lastCheckpoint.crTok !== null
         ? Math.round((lastCheckpoint.crTok / lastCheckpoint.n) * 10000) / 10000

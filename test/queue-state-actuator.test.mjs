@@ -11,7 +11,7 @@ import {
   listPendingFiles,
   recoverProcessing,
 } from '../core/queue.mjs';
-import { readSessionState, writeSessionState } from '../core/state-store.mjs';
+import { prunePluginData, readSessionState, writeSessionState } from '../core/state-store.mjs';
 import { processClaimedRequest, verifyCompaction } from '../sidecars/actuator/actuator.mjs';
 
 describe('queue, state-store, and actuator', () => {
@@ -138,5 +138,58 @@ describe('queue, state-store, and actuator', () => {
     });
     assert.equal(withPost.verified, true);
     assert.equal(withPost.postTokens, 32000);
+  });
+
+  it('prunes aged done/failed/logs/idle state while preserving recent files and muted/active sessions', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-sc-prune-'));
+    const nowMs = Date.parse('2026-12-10T00:00:00Z');
+    const oldMs = nowMs - 40 * 24 * 60 * 60 * 1000;
+    const recentMs = nowMs - 2 * 24 * 60 * 60 * 1000;
+    try {
+      const dirs = getQueueDirs(tmp);
+      fs.mkdirSync(dirs.done, { recursive: true });
+      fs.mkdirSync(dirs.failed, { recursive: true });
+      fs.mkdirSync(path.join(tmp, 'logs'), { recursive: true });
+
+      const oldDone = path.join(dirs.done, 'old.json');
+      const newDone = path.join(dirs.done, 'new.json');
+      const oldFailed = path.join(dirs.failed, 'old.json');
+      const oldLog = path.join(tmp, 'logs', 'decisions-20261001.jsonl');
+      const newLog = path.join(tmp, 'logs', 'decisions-20261209.jsonl');
+      for (const f of [oldDone, newDone, oldFailed, oldLog, newLog]) {
+        fs.writeFileSync(f, '{}', 'utf8');
+      }
+      writeSessionState(tmp, 'old-idle', { phase: 'IDLE', autoMuted: false });
+      writeSessionState(tmp, 'old-muted', { phase: 'IDLE', autoMuted: true });
+      writeSessionState(tmp, 'old-timer', { phase: 'TIMER', autoMuted: false });
+
+      const oldDate = new Date(oldMs);
+      const newDate = new Date(recentMs);
+      for (const f of [
+        oldDone,
+        oldFailed,
+        oldLog,
+        path.join(tmp, 'state', 'old-idle.json'),
+        path.join(tmp, 'state', 'old-muted.json'),
+        path.join(tmp, 'state', 'old-timer.json'),
+      ]) {
+        fs.utimesSync(f, oldDate, oldDate);
+      }
+      for (const f of [newDone, newLog]) {
+        fs.utimesSync(f, newDate, newDate);
+      }
+
+      const res = prunePluginData(tmp, { nowMs });
+      assert.equal(res.done, 1);
+      assert.equal(res.failed, 1);
+      assert.equal(res.logs, 1);
+      assert.equal(res.state, 1);
+      assert.equal(fs.existsSync(newDone), true);
+      assert.equal(fs.existsSync(newLog), true);
+      assert.equal(fs.existsSync(path.join(tmp, 'state', 'old-muted.json')), true);
+      assert.equal(fs.existsSync(path.join(tmp, 'state', 'old-timer.json')), true);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
   });
 });

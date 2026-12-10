@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { resolvePreset } from './config.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const BUILTIN_PROFILES_PATH = path.resolve(__dirname, '..', 'profiles', 'models.json');
@@ -27,6 +28,15 @@ export function detectModelFamily(modelName) {
 export function clampThreshold(tokens) {
   const n = Math.round(Number(tokens) || 0);
   return Math.max(MIN_THRESHOLD_TOKENS, Math.min(MAX_THRESHOLD_TOKENS, n));
+}
+
+export function computePostTurnIdleDelaySec(ttlSec, overrideSec = null) {
+  if (Number.isFinite(overrideSec) && overrideSec >= 10) {
+    return Math.round(overrideSec);
+  }
+  const safeTtl = Number.isFinite(ttlSec) && ttlSec > 0 ? ttlSec : 300;
+  // Sit inside hot KV cache TTL: Gemini 900s -> 780s (13m), Claude 300s -> 240s (4m)
+  return safeTtl >= 600 ? Math.max(60, safeTtl - 120) : Math.max(60, safeTtl - 60);
 }
 
 export function loadLearnedModels(dataDir) {
@@ -140,13 +150,39 @@ export function resolveModelProfile(
       familyBase.hs,
   };
 
-  const preRatio = config?.ratios?.pre ?? 0.50;
-  const midRatio = config?.ratios?.mid ?? 0.85;
-  const emergencyRatio = config?.emergencyRatio ?? 0.95;
+  const preset = resolvePreset(config?.preset);
+  const preRatio = Number.isFinite(config?.ratios?.pre) ? config.ratios.pre : 0.75;
+  const midRatio = Number.isFinite(config?.ratios?.mid) ? config.ratios.mid : preset.midRatio;
+  const emergencyRatio = Number.isFinite(config?.emergencyRatio) ? config.emergencyRatio : 0.95;
+
+  const postTurnIdleRatio =
+    config?.postTurn?.idleRatio === null
+      ? preset.postTurnIdleRatio
+      : Number.isFinite(config?.postTurn?.idleRatio)
+        ? config.postTurn.idleRatio
+        : preset.postTurnIdleRatio;
+  const postTurnImmediateRatio =
+    Number.isFinite(config?.postTurn?.immediateRatio)
+      ? config.postTurn.immediateRatio
+      : preset.postTurnImmediateRatio;
+  const postTurnIdleDelaySec = computePostTurnIdleDelaySec(ttlSec, config?.postTurn?.idleDelaySec);
+  const immediateDebounceSec = Number.isFinite(config?.postTurn?.immediateDebounceSec)
+    ? Math.max(5, Math.round(config.postTurn.immediateDebounceSec))
+    : preset.immediateDebounceSec;
 
   return {
     ...profile,
+    postTurn: {
+      preset: preset.id,
+      presetLabel: preset.label,
+      idleRatio: postTurnIdleRatio,
+      immediateRatio: postTurnImmediateRatio,
+      idleDelaySec: postTurnIdleDelaySec,
+      immediateDebounceSec,
+    },
     thresholds: {
+      postTurnIdle: postTurnIdleRatio !== null ? clampThreshold(hostThreshold * postTurnIdleRatio) : null,
+      postTurnImmediate: clampThreshold(hostThreshold * postTurnImmediateRatio),
       pre: clampThreshold(hostThreshold * preRatio),
       mid: clampThreshold(hostThreshold * midRatio),
       emergency: clampThreshold(hostThreshold * emergencyRatio),

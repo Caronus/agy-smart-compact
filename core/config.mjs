@@ -2,14 +2,56 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+export const COMPACT_PRESETS = Object.freeze({
+  balanced: Object.freeze({
+    id: 'balanced',
+    label: '均衡',
+    postTurnIdleRatio: 0.70,
+    postTurnImmediateRatio: 0.85,
+    immediateDebounceSec: 15,
+    midRatio: 0.88,
+  }),
+  conservative: Object.freeze({
+    id: 'conservative',
+    label: '保守',
+    postTurnIdleRatio: 0.80,
+    postTurnImmediateRatio: 0.88,
+    immediateDebounceSec: 15,
+    midRatio: 0.90,
+  }),
+  guard: Object.freeze({
+    id: 'guard',
+    label: '仅兜底',
+    postTurnIdleRatio: null,
+    postTurnImmediateRatio: 0.88,
+    immediateDebounceSec: 15,
+    midRatio: 0.92,
+  }),
+});
+
+export function resolvePreset(presetName) {
+  const key = typeof presetName === 'string' ? presetName.trim().toLowerCase() : '';
+  return COMPACT_PRESETS[key] || COMPACT_PRESETS.conservative;
+}
+
 export const DEFAULT_CONFIG = Object.freeze({
   mode: 'auto', // 'off' | 'observe' | 'auto'
+  preset: 'conservative', // 'balanced' | 'conservative' | 'guard'
   lang: 'auto', // 'zh' | 'en' | 'auto'
   triggers: {
+    postTurn: true,
     idleEdge: false,
-    preTurn: true,
-    midTask: true,
+    preTurn: false,
+    midTask: false,
     turnEnd: false,
+  },
+  postTurn: {
+    idleRatio: null,
+    immediateRatio: null,
+    idleDelaySec: null,
+    immediateDebounceSec: 15,
+    deferDelaySec: 60,
+    maxDeferrals: 5,
   },
   idleEdge: {
     marginSec: 45,
@@ -18,8 +60,8 @@ export const DEFAULT_CONFIG = Object.freeze({
     defaultContinueProb: 0.50,
   },
   ratios: {
-    pre: 0.50,
-    mid: 0.85,
+    pre: 0.75,
+    mid: 0.90,
   },
   emergencyRatio: 0.95,
   absoluteThresholds: {},
@@ -38,11 +80,19 @@ export const DEFAULT_CONFIG = Object.freeze({
     gemini: 900,
     default: 300,
   },
+  retention: {
+    doneDays: 7,
+    failedDays: 7,
+    logDays: 30,
+    stateDays: 30,
+  },
   anchor: {
     enabled: false,
   },
   ui: {
     composerButton: true,
+    warnRatio: 0.65,
+    highRatio: 0.80,
   },
 });
 
@@ -109,15 +159,31 @@ export function loadConfig(dataDir = resolveDataDir(), env = process.env) {
     const m = env.AGY_SMART_COMPACT_MODE.trim().toLowerCase();
     if (m === 'off' || m === 'observe' || m === 'auto') cfg.mode = m;
   }
+  if (env.AGY_SMART_COMPACT_PRESET) {
+    const p = env.AGY_SMART_COMPACT_PRESET.trim().toLowerCase();
+    if (Object.prototype.hasOwnProperty.call(COMPACT_PRESETS, p)) cfg.preset = p;
+  }
   if (env.AGY_SMART_COMPACT_LANG) {
     const l = env.AGY_SMART_COMPACT_LANG.trim().toLowerCase();
     if (l === 'zh' || l === 'en' || l === 'auto') cfg.lang = l;
   }
+  const postTurnEnv = parseBool(env.AGY_SMART_COMPACT_POST_TURN);
+  if (postTurnEnv !== undefined) cfg.triggers.postTurn = postTurnEnv;
+
+  const preTurnEnv = parseBool(env.AGY_SMART_COMPACT_PRE_TURN);
+  if (preTurnEnv !== undefined) cfg.triggers.preTurn = preTurnEnv;
+
+  const midTaskEnv = parseBool(env.AGY_SMART_COMPACT_MID_TASK);
+  if (midTaskEnv !== undefined) cfg.triggers.midTask = midTaskEnv;
+
   const idleEdgeEnv = parseBool(env.AGY_SMART_COMPACT_IDLE_EDGE);
   if (idleEdgeEnv !== undefined) cfg.triggers.idleEdge = idleEdgeEnv;
 
   const turnEndEnv = parseBool(env.AGY_SMART_COMPACT_TURN_END);
   if (turnEndEnv !== undefined) cfg.triggers.turnEnd = turnEndEnv;
+
+  const postRatio = parseNum(env.AGY_SMART_COMPACT_RATIO_POST);
+  if (postRatio !== undefined && postRatio > 0 && postRatio <= 1) cfg.postTurn.idleRatio = postRatio;
 
   const preRatio = parseNum(env.AGY_SMART_COMPACT_RATIO_PRE);
   if (preRatio !== undefined && preRatio > 0 && preRatio <= 1) cfg.ratios.pre = preRatio;

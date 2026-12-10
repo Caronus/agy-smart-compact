@@ -16,8 +16,10 @@ import { updateInvocationsEma } from '../core/task-forecast.mjs';
 import { computeTelemetry } from '../core/telemetry.mjs';
 import { readTranscriptTail } from '../core/transcript-reader.mjs';
 
+const NON_PAUSING_KINDS = ['post_turn_idle', 'post_turn_immediate', 'idle_edge', 'turn_end'];
+
 export function handleStop(input, { dataDir, config, nowMs = Date.now() }) {
-  if (!config || config.mode === 'off') return {};
+  if (!config) return {};
 
   const cid = typeof input?.conversationId === 'string' ? input.conversationId : '';
   const transcriptPath = typeof input?.transcriptPath === 'string' ? input.transcriptPath : '';
@@ -26,7 +28,9 @@ export function handleStop(input, { dataDir, config, nowMs = Date.now() }) {
   const state = readSessionState(dataDir, cid);
   const terminationReason = typeof input?.terminationReason === 'string' ? input.terminationReason : '';
   const fullyIdle = Boolean(input?.fullyIdle);
-  const stopTriggersEnabled = Boolean(config?.triggers?.idleEdge || config?.triggers?.turnEnd);
+  const isOff = config.mode === 'off';
+  const stopTriggersEnabled =
+    !isOff && Boolean(config?.triggers?.postTurn || config?.triggers?.idleEdge || config?.triggers?.turnEnd);
 
   // Fast gate: if transcript unchanged and no state sync or stop trigger evaluation needed, skip parse
   if (
@@ -35,6 +39,16 @@ export function handleStop(input, { dataDir, config, nowMs = Date.now() }) {
     terminationReason !== 'TERMINAL_CUSTOM_HOOK' &&
     !(stopTriggersEnabled && terminationReason === 'NO_TOOL_CALL' && fullyIdle && state.phase === 'IDLE')
   ) {
+    if (isOff && state.phase === 'TIMER') {
+      cancelPendingRequests(dataDir, cid, { kinds: NON_PAUSING_KINDS });
+      writeSessionState(dataDir, cid, {
+        ...state,
+        phase: 'IDLE',
+        timerReqId: null,
+        timerFireAt: 0,
+        timerKind: null,
+      });
+    }
     return {};
   }
 
@@ -63,12 +77,13 @@ export function handleStop(input, { dataDir, config, nowMs = Date.now() }) {
   }
 
   if (telemetry.compactionDetected) {
+    const preTokens = telemetry.lastCheckpointPreTokens || state.contextTokens || 0;
     const wasPluginDispatch = state.phase === 'DISPATCHING' || state.phase === 'PAUSED';
-    if (!wasPluginDispatch && state.contextTokens >= 50000) {
+    if (!wasPluginDispatch && preTokens >= 50000) {
       try {
         recordCompactionSample(dataDir, {
           model: modelName,
-          preTokens: state.contextTokens,
+          preTokens,
           postTokens: telemetry.n,
           checkpointHs: telemetry.lastCheckpointHs,
           nowMs,
@@ -77,13 +92,48 @@ export function handleStop(input, { dataDir, config, nowMs = Date.now() }) {
         // Best-effort online calibration
       }
     }
-    nextState.lastCompactionAt = telemetry.lastEventAt || nowMs;
+    nextState.lastCompactionAt = telemetry.lastCheckpointAt || telemetry.lastEventAt || nowMs;
+    nextState.lastCompactionPreTokens = preTokens;
     nextState.lastCompactionTokens = telemetry.n;
+    nextState.midTaskBackoffUntil = 0;
     nextState.phase = 'IDLE';
     nextState.lockOwner = null;
     nextState.lockExpiresAt = 0;
     nextState.timerReqId = null;
     nextState.timerFireAt = 0;
+    nextState.timerKind = null;
+  } else if (
+    state.lastCompactionAt > 0 &&
+    state.lastCompactionTokens === 0 &&
+    telemetry.n > 0 &&
+    !telemetry.compactedSinceLastPlanner
+  ) {
+    nextState.lastCompactionTokens = telemetry.n;
+    if (state.lastCompactionPreTokens >= 50000 && telemetry.n < state.lastCompactionPreTokens) {
+      try {
+        recordCompactionSample(dataDir, {
+          model: modelName,
+          preTokens: state.lastCompactionPreTokens,
+          postTokens: telemetry.n,
+          checkpointHs: null,
+          nowMs,
+        });
+      } catch {
+        // Best-effort post-checkpoint calibration fill-in
+      }
+    }
+  }
+
+  if (isOff) {
+    if (nextState.phase === 'TIMER') {
+      cancelPendingRequests(dataDir, cid, { kinds: NON_PAUSING_KINDS });
+      nextState.phase = 'IDLE';
+      nextState.timerReqId = null;
+      nextState.timerFireAt = 0;
+      nextState.timerKind = null;
+    }
+    writeSessionState(dataDir, cid, nextState);
+    return {};
   }
 
   if (stopTriggersEnabled) {
@@ -106,11 +156,11 @@ export function handleStop(input, { dataDir, config, nowMs = Date.now() }) {
     });
 
     if (decision.action === 'schedule_timer' || decision.action === 'queue_only') {
-      cancelPendingRequests(dataDir, cid, { kinds: ['idle_edge', 'turn_end'] });
+      cancelPendingRequests(dataDir, cid, { kinds: NON_PAUSING_KINDS });
 
       const built = buildCompactMessage({ kind: decision.trigger, lang: config.lang });
       const verifyTimeoutMs = Math.max(30, Number(config.verifyTimeoutSec || 180)) * 1000;
-      const fireAt = decision.trigger === 'idle_edge' ? decision.fireAt : null;
+      const fireAt = decision.action === 'schedule_timer' ? decision.fireAt : null;
       const deadlineAt = (fireAt || nowMs) + verifyTimeoutMs;
 
       const queued = enqueueRequest(dataDir, {
@@ -126,13 +176,26 @@ export function handleStop(input, { dataDir, config, nowMs = Date.now() }) {
         message: built.fullText,
         fireAt,
         deadlineAt,
+        deferrals: 0,
       });
 
-      if (decision.trigger === 'idle_edge') {
+      if (decision.action === 'schedule_timer') {
         nextState.phase = 'TIMER';
         nextState.timerReqId = queued.id;
         nextState.timerFireAt = fireAt;
+        nextState.timerKind = decision.trigger;
       }
+    } else if (
+      decision.action === 'allow' &&
+      nextState.phase === 'TIMER' &&
+      terminationReason === 'NO_TOOL_CALL' &&
+      fullyIdle
+    ) {
+      cancelPendingRequests(dataDir, cid, { kinds: NON_PAUSING_KINDS });
+      nextState.phase = 'IDLE';
+      nextState.timerReqId = null;
+      nextState.timerFireAt = 0;
+      nextState.timerKind = null;
     }
 
     if (decision.action !== 'allow' || terminationReason === 'NO_TOOL_CALL') {

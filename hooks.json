@@ -1,12 +1,5 @@
 {
   "agy-smart-compact": {
-    "PreInvocation": [
-      {
-        "type": "command",
-        "command": "node -e /\\''/;Promise.all([import(/node:fs/.source),import(/node:path/.source),import(/node:os/.source),import(/node:url/.source)]).then(function(a,f,p,o,u,e,h,s,cs,t){f=a[0];p=a[1];o=a[2];u=a[3];e=process.env;h=e.USERPROFILE?e.USERPROFILE:e.HOME?e.HOME:o.homedir();s=/pre-invocation.mjs/.source;cs=[e.PLUGIN_ROOT,p.join(h,/.gemini/.source,/config/.source,/plugins/.source,/agy-smart-compact/.source),/./.source];cs.forEach(function(d,x){if(t){}else{if(d){x=p.join(p.resolve(d),/hooks/.source,s);if(f.existsSync(x)){t=x}}}});t?(process.argv[1]=t,import(u.pathToFileURL(t).href).catch(function(){console.log(/{}/.source)})):console.log(/{}/.source)}).catch(function(){console.log(/{}/.source)});//'",
-        "timeout": 5
-      }
-    ],
     "Stop": [
       {
         "type": "command",

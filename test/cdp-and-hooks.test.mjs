@@ -17,6 +17,7 @@ function createFakeCdpServer(initialState) {
     sidebarCids: [...(initialState.sidebarCids || [])],
     inputValue: initialState.inputValue || '',
     decorators: initialState.decorators || 0,
+    lastInputAt: initialState.lastInputAt || 0,
     submittedPayloads: [],
     events: [],
     mutateRouteBeforeSecondEnter: initialState.mutateRouteBeforeSecondEnter || null,
@@ -75,6 +76,12 @@ function createFakeCdpServer(initialState) {
       if (expr === 'location.pathname') {
         return { result: { value: state.pathname } };
       }
+      if (expr.includes('__agySmartCompactLastInputAt')) {
+        return { result: { value: state.lastInputAt } };
+      }
+      if (expr.includes('selectNodeContents')) {
+        return { result: { value: true } };
+      }
       if (expr.includes('match.click()')) {
         const m = /pathname === '\/c\/([^']+)'/.exec(expr);
         const wanted = m ? m[1] : null;
@@ -106,6 +113,12 @@ function createFakeCdpServer(initialState) {
 
     if (method === 'Input.insertText') {
       state.inputValue += params.text || '';
+      return {};
+    }
+
+    if (method === 'Input.dispatchKeyEvent' && params.type === 'keyDown' && params.key === 'Backspace') {
+      state.inputValue = '';
+      state.decorators = 0;
       return {};
     }
 
@@ -275,6 +288,73 @@ describe('cdp-client fake WebSocket integration', () => {
       s2.closeAll();
     }
   });
+
+  it('yields without switching tabs when another tab has draft text or recent activity, and supports draft-aware compact', async () => {
+    const sBusyText = createFakeCdpServer({
+      routeCid: 'orig-cid',
+      sidebarCids: ['orig-cid', 'target-cid'],
+      inputValue: 'typing in another tab',
+    });
+    await new Promise((r) => sBusyText.server.listen(0, '127.0.0.1', r));
+    try {
+      const res = await dispatchCompact({
+        targetCid: 'target-cid',
+        portConfig: sBusyText.server.address().port,
+        checkRunState: false,
+        yieldIfOtherTabBusy: true,
+        stepDelayMs: 10,
+      });
+      assert.equal(res.ok, false);
+      assert.equal(res.reason, 'other_tab_input_not_empty');
+      assert.equal(sBusyText.state.pathname, '/c/orig-cid');
+    } finally {
+      sBusyText.closeAll();
+    }
+
+    const sBusyActive = createFakeCdpServer({
+      routeCid: 'orig-cid',
+      sidebarCids: ['orig-cid', 'target-cid'],
+      inputValue: '',
+      lastInputAt: Date.now() - 5000,
+    });
+    await new Promise((r) => sBusyActive.server.listen(0, '127.0.0.1', r));
+    try {
+      const res = await dispatchCompact({
+        targetCid: 'target-cid',
+        portConfig: sBusyActive.server.address().port,
+        checkRunState: false,
+        yieldIfOtherTabBusy: true,
+        stepDelayMs: 10,
+      });
+      assert.equal(res.ok, false);
+      assert.equal(res.reason, 'user_active_in_other_tab');
+      assert.equal(sBusyActive.state.pathname, '/c/orig-cid');
+    } finally {
+      sBusyActive.closeAll();
+    }
+
+    const sDraft = createFakeCdpServer({
+      routeCid: 'target-cid',
+      inputValue: '保留刚才的报错结论\n并继续修复',
+    });
+    await new Promise((r) => sDraft.server.listen(0, '127.0.0.1', r));
+    try {
+      const res = await dispatchCompact({
+        targetCid: 'target-cid',
+        portConfig: sDraft.server.address().port,
+        checkRunState: false,
+        useExistingInputAsTail: true,
+        stepDelayMs: 10,
+      });
+      assert.equal(res.ok, true);
+      assert.equal(res.usedDraft, true);
+      assert.equal(res.method, 'chip_tail_enter_twice');
+      assert.equal(sDraft.state.submittedPayloads.length, 1);
+      assert.equal(sDraft.state.submittedPayloads[0].value, 'compact 保留刚才的报错结论 ⏎ 并继续修复');
+    } finally {
+      sDraft.closeAll();
+    }
+  });
 });
 
 describe('hooks E2E subprocess contract', () => {
@@ -316,7 +396,12 @@ describe('hooks E2E subprocess contract', () => {
       const r = spawnSync(process.execPath, ['hooks/pre-invocation.mjs'], {
         input: payload,
         encoding: 'utf8',
-        env: { ...process.env, PLUGIN_DATA: tmp },
+        env: {
+          ...process.env,
+          PLUGIN_DATA: tmp,
+          AGY_SMART_COMPACT_PRE_TURN: 'true',
+          AGY_SMART_COMPACT_RATIO_PRE: '0.50',
+        },
       });
       assert.equal(r.status, 0);
       const out = JSON.parse(r.stdout.trim());
@@ -333,7 +418,12 @@ describe('hooks E2E subprocess contract', () => {
       const r2 = spawnSync(process.execPath, ['hooks/pre-invocation.mjs'], {
         input: payload,
         encoding: 'utf8',
-        env: { ...process.env, PLUGIN_DATA: tmp },
+        env: {
+          ...process.env,
+          PLUGIN_DATA: tmp,
+          AGY_SMART_COMPACT_PRE_TURN: 'true',
+          AGY_SMART_COMPACT_RATIO_PRE: '0.50',
+        },
       });
       assert.equal(r2.status, 0);
       assert.deepEqual(JSON.parse(r2.stdout.trim()), {});
@@ -374,24 +464,9 @@ describe('hooks E2E subprocess contract', () => {
 
     try {
       const hooks = JSON.parse(fs.readFileSync(path.resolve('hooks.json'), 'utf8'));
-      const preCmd = hooks['agy-smart-compact'].PreInvocation[0].command;
+      // v0.2 slim hooks.json: registers only Stop (zero per-step PreInvocation cold-start overhead)
+      assert.equal(hooks['agy-smart-compact'].PreInvocation, undefined);
       const stopCmd = hooks['agy-smart-compact'].Stop[0].command;
-
-      const rPre = spawnSync(preCmd, {
-        shell: true,
-        cwd: tmp, // unrelated workspace cwd
-        input: JSON.stringify({
-          conversationId: 'sh-cid-1',
-          transcriptPath: trPath,
-          invocationNum: 0,
-          lastUserInput: 'hello',
-        }),
-        encoding: 'utf8',
-        env: { ...process.env, PLUGIN_ROOT: path.resolve('.'), PLUGIN_DATA: tmp },
-      });
-      assert.equal(rPre.status, 0, `stderr: ${rPre.stderr}`);
-      assert.deepEqual(JSON.parse(rPre.stdout.trim()), {});
-      assert.ok(fs.existsSync(path.join(tmp, 'state', 'sh-cid-1.json')));
 
       const rStop = spawnSync(stopCmd, {
         shell: true,
@@ -407,6 +482,7 @@ describe('hooks E2E subprocess contract', () => {
       });
       assert.equal(rStop.status, 0, `stderr: ${rStop.stderr}`);
       assert.deepEqual(JSON.parse(rStop.stdout.trim()), {});
+      assert.ok(fs.existsSync(path.join(tmp, 'state', 'sh-cid-1.json')));
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }

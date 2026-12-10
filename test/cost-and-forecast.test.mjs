@@ -134,7 +134,10 @@ describe('model-profiles & config', () => {
     const gem = resolveModelProfile('gemini-4-neon-high', { config: DEFAULT_CONFIG });
     assert.equal(gem.ttlSec, 900);
     assert.equal(gem.hostThreshold, 512000);
-    assert.equal(gem.thresholds.pre, 256000);
+    assert.equal(gem.thresholds.pre, 384000);
+    assert.equal(gem.thresholds.postTurnIdle, 409600);
+    assert.equal(gem.thresholds.postTurnImmediate, 450560);
+    assert.equal(gem.postTurn.idleDelaySec, 780);
 
     // Host-reported system limit overrides builtin spec, while user absoluteThresholds takes top precedence;
     // legacy drop-inferred learned.hostThreshold is ignored (D6 revised).

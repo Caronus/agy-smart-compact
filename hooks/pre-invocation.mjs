@@ -16,8 +16,10 @@ import {
 import { computeTelemetry } from '../core/telemetry.mjs';
 import { readTranscriptTail } from '../core/transcript-reader.mjs';
 
+const NON_PAUSING_KINDS = ['post_turn_idle', 'post_turn_immediate', 'idle_edge', 'turn_end'];
+
 export function handlePreInvocation(input, { dataDir, config, nowMs = Date.now() }) {
-  if (!config || config.mode === 'off') return {};
+  if (!config) return {};
 
   const cid = typeof input?.conversationId === 'string' ? input.conversationId : '';
   const transcriptPath = typeof input?.transcriptPath === 'string' ? input.transcriptPath : '';
@@ -26,15 +28,45 @@ export function handlePreInvocation(input, { dataDir, config, nowMs = Date.now()
   const state = readSessionState(dataDir, cid);
   const invNum = typeof input?.invocationNum === 'number' ? input.invocationNum : 0;
 
-  // Phase 2: 100% cancel any armed idle_edge / turn_end timer when user returns before fireAt
+  if (config.mode === 'off') {
+    if (invNum > 0 || isTranscriptUnchanged(state, transcriptPath)) return {};
+    const tailOff = readTranscriptTail(transcriptPath);
+    if (!tailOff.exists) return {};
+    const telOff = computeTelemetry(tailOff.steps, state);
+    const nextOff = {
+      ...state,
+      model: telOff.model || state.model || (typeof input?.modelName === 'string' ? input.modelName : ''),
+      lastStepIdx: telOff.lastStepIdx,
+      lastOffset: tailOff.nextOffset,
+      lastTranscriptSize: tailOff.size,
+      lastTranscriptMtimeMs: tailOff.mtimeMs,
+      contextTokens: telOff.n,
+      hitRate: telOff.h,
+      gAvg: telOff.gAvg,
+      lastStepAt: telOff.lastStepAt,
+      reportedMaxTokens: telOff.reportedMaxTokens ?? state.reportedMaxTokens ?? null,
+    };
+    if (telOff.compactionDetected) {
+      nextOff.lastCompactionAt = telOff.lastCheckpointAt || telOff.lastEventAt || nowMs;
+      nextOff.lastCompactionPreTokens = telOff.lastCheckpointPreTokens || state.contextTokens || 0;
+      nextOff.lastCompactionTokens = telOff.n;
+    } else if (state.lastCompactionAt > 0 && state.lastCompactionTokens === 0 && telOff.n > 0 && !telOff.compactedSinceLastPlanner) {
+      nextOff.lastCompactionTokens = telOff.n;
+    }
+    writeSessionState(dataDir, cid, nextOff);
+    return {};
+  }
+
+  // Cancel any armed post_turn / idle_edge / turn_end timer when user returns before fireAt
   let timerCancelled = false;
   if (state.phase === 'TIMER' || invNum === 0) {
-    const cancelRes = cancelPendingRequests(dataDir, cid, { kinds: ['idle_edge', 'turn_end'] });
+    const cancelRes = cancelPendingRequests(dataDir, cid, { kinds: NON_PAUSING_KINDS });
     if (cancelRes.cancelledCount > 0 || state.phase === 'TIMER') {
       timerCancelled = true;
       state.phase = 'IDLE';
       state.timerReqId = null;
       state.timerFireAt = 0;
+      state.timerKind = null;
       appendDecisionLog(dataDir, {
         cidHash: hashCid(cid),
         hook: 'PreInvocation',
@@ -68,12 +100,13 @@ export function handlePreInvocation(input, { dataDir, config, nowMs = Date.now()
 
   // Sync compaction detection if a checkpoint occurred before this invocation
   if (telemetry.compactionDetected) {
+    const preTokens = telemetry.lastCheckpointPreTokens || state.contextTokens || 0;
     const wasPluginDispatch = state.phase === 'DISPATCHING' || state.phase === 'PAUSED';
-    if (!wasPluginDispatch && state.contextTokens >= 50000) {
+    if (!wasPluginDispatch && preTokens >= 50000) {
       try {
         recordCompactionSample(dataDir, {
           model: modelName,
-          preTokens: state.contextTokens,
+          preTokens,
           postTokens: telemetry.n,
           checkpointHs: telemetry.lastCheckpointHs,
           nowMs,
@@ -82,13 +115,27 @@ export function handlePreInvocation(input, { dataDir, config, nowMs = Date.now()
         // Best-effort online calibration
       }
     }
-    state.lastCompactionAt = telemetry.lastEventAt || nowMs;
+    state.lastCompactionAt = telemetry.lastCheckpointAt || telemetry.lastEventAt || nowMs;
+    state.lastCompactionPreTokens = preTokens;
     state.lastCompactionTokens = telemetry.n;
+    state.midTaskBackoffUntil = 0;
     state.phase = 'IDLE';
     state.lockOwner = null;
     state.lockExpiresAt = 0;
     state.timerReqId = null;
     state.timerFireAt = 0;
+    state.timerKind = null;
+  } else if (
+    state.lastCompactionAt > 0 &&
+    state.lastCompactionTokens === 0 &&
+    telemetry.n > 0 &&
+    !telemetry.compactedSinceLastPlanner
+  ) {
+    state.lastCompactionTokens = telemetry.n;
+  }
+
+  if (invNum === 0 && telemetry.lastStepIsUserInput) {
+    state.midTaskBackoffUntil = 0;
   }
 
   // Record behavior sample when a high-context user returns after TTL expiry
@@ -154,8 +201,8 @@ export function handlePreInvocation(input, { dataDir, config, nowMs = Date.now()
       lang: config.lang,
     });
 
-    // Ensure no stale idle_edge / turn_end remains queued for this conversation
-    cancelPendingRequests(dataDir, cid, { kinds: ['idle_edge', 'turn_end'] });
+    // Ensure no stale non-pausing timer remains queued for this conversation
+    cancelPendingRequests(dataDir, cid, { kinds: NON_PAUSING_KINDS });
 
     const verifyTimeoutMs = Math.max(30, Number(config.verifyTimeoutSec || 180)) * 1000;
     const queued = enqueueRequest(dataDir, {

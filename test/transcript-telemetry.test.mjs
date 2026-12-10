@@ -195,4 +195,62 @@ describe('telemetry & S9 async task rules', () => {
     const tel2 = computeTelemetry(afterTextOnly);
     assert.deepEqual(tel2.lastUserInputMedia, []);
   });
+
+  it('detects /goal stop-hook termination block (S13) and resets n=0 after CHECKPOINT until next planner', () => {
+    const blockedSteps = [
+      normalizeStep({ step_index: 1, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE', content: '/goal run' }),
+      normalizeStep({
+        step_index: 2,
+        source: 'SYSTEM',
+        type: 'SYSTEM_MESSAGE',
+        status: 'DONE',
+        content: '<SYSTEM_MESSAGE>\nStop hook blocked termination: You are still working toward the user goal.\n</SYSTEM_MESSAGE>',
+      }),
+    ];
+    assert.equal(detectActiveAsyncWork(blockedSteps).stopHookBlockingTermination, true);
+
+    const cpSteps = [
+      normalizeStep({
+        step_index: 10,
+        source: 'MODEL',
+        type: 'PLANNER_RESPONSE',
+        status: 'DONE',
+        created_at: '2026-12-10T01:00:00Z',
+        model: 'gemini-4-neon-high',
+        input_tokens: 10000,
+        cache_read_tokens: 410000,
+      }),
+      normalizeStep({
+        step_index: 11,
+        source: 'SYSTEM',
+        type: 'CHECKPOINT',
+        status: 'DONE',
+        created_at: '2026-12-10T01:01:00Z',
+        input_tokens: 12000,
+        cache_read_tokens: 408000,
+      }),
+    ];
+    const telCp = computeTelemetry(cpSteps);
+    assert.equal(telCp.compactionDetected, true);
+    assert.equal(telCp.compactedSinceLastPlanner, true);
+    assert.equal(telCp.n, 0);
+    assert.equal(telCp.lastCheckpointPreTokens, 420000);
+
+    const afterPlanner = [
+      ...cpSteps,
+      normalizeStep({
+        step_index: 12,
+        source: 'MODEL',
+        type: 'PLANNER_RESPONSE',
+        status: 'DONE',
+        created_at: '2026-12-10T01:02:00Z',
+        model: 'gemini-4-neon-high',
+        input_tokens: 4000,
+        cache_read_tokens: 34000,
+      }),
+    ];
+    const telAfter = computeTelemetry(afterPlanner);
+    assert.equal(telAfter.compactedSinceLastPlanner, false);
+    assert.equal(telAfter.n, 38000);
+  });
 });

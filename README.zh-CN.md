@@ -2,27 +2,28 @@
 
 [English README](./README.md)
 
-面向 **Google Antigravity 桌面端** 的**缓存感知型全自动上下文压缩插件**（Node.js ESM，零第三方运行时依赖）。
+面向 **Google Antigravity 桌面端** 的**无打扰回合后自动上下文压缩与输入框控制插件**（Node.js ESM，零第三方运行时依赖）。
 
-插件直接读取 Antigravity 原生 `transcript.jsonl` 中的真实 token 消耗与缓存命中率，结合提示词缓存经济学量化判断「现在压缩 vs 继续运行」的净收益，通过本地 Chrome DevTools Protocol（`127.0.0.1`）静默派发原生 `/compact` 与单行续跑指令；任何 CDP 失败均通过 `agentapi send-message` 兜底续跑，确保被暂停的轮次永不卡死。
+插件直接读取 Antigravity 原生 `transcript.jsonl` 中的真实 token 水位，**永不拦截你的发言、永不中途截断任务循环**；在回合干净结束后的高水位静默窗口内，通过本地 Chrome DevTools Protocol（`127.0.0.1`）自动派发原生 `/compact`，同时在输入框旁提供常驻水位色标、一键压缩与三档预设控制面板。
 
 ---
 
-## 核心特性
+## 核心特性（v0.2）
 
-1. **真实 Token 遥测**：直接解析 `transcript.jsonl` 中的 `input_tokens`、`cache_read_tokens`、`output_tokens` 与 `SYSTEM|CHECKPOINT`（`N = input_tokens + cache_read_tokens`，无估算偏差）。
-2. **缓存感知成本模型与多点触发器（方案 A 默认策略）**：
-   - **`pre_turn`（主力，默认开启）**：在每轮用户输入开始前（`invocationNum === 0`，$T_{\text{pre}} = 0.50H$）评估净收益 $B > 0$ 或预测逼近安全线。对于 Gemini ~15–19 分钟隐式缓存窗口（默认 TTL `900s`），正常交互节奏下 `pre_turn` 天然享受热压缩（$h_s \approx 0.945$）。
-   - **`mid_task`（安全网，默认开启）**：在单轮工具调用循环中当上下文达到 $T_{\text{mid}} = 0.85H$ 时介入（达到 `0.95H` 时绕过冷却）；严格受 S9 异步任务规则保护，存在运行中的后台终端或子代理时 **0 误触发**。
-   - **`idle_edge`（可选，默认关闭）**：回合结束空闲后在 TTL 临界点（`lastStepAt + TTL - 45s`）结合 $h_s \ge 0.70$ 与期望收益 $E > 0$ 布防热压缩；若用户在到点前返回，**100% 立即撤防**。
-   - **`turn_end`（应急，默认关闭）**：预留给未来宿主若改变自动压缩时序的 `Stop` 应急模式（仅 $\ge 0.95H$ 且输入框为空时触发）。
-3. **静默本地 CDP 执行 + 永不卡死兜底**：
-   - 优先自动发现 `%APPDATA%\Antigravity\DevToolsActivePort` 中的宿主随机 CDP 端口（标准安装的 Antigravity 默认已开启，免重启、无需固定端口）。
-   - 严格执行两步 Lexical 芯片派发序列（`/compact` → `Enter` → `' ' + 单行续跑指令` → `Enter`），提交前后双次校验路由且要求输入框严格为空，绝不抢占窗口焦点。
-   - 若 `pre_turn` / `mid_task` 在重试后仍无法通过 CDP 完成压缩，Sidecar 会**先释放会话锁**，再通过不带 `--as-user` 的 `agentapi send-message` 发送普通文本续跑（实测保持原模型与热 KV 缓存）。
-4. **在线自校准与只读诊断工具**：
-   - 每次压缩验收后自动 EMA 更新 `PLUGIN_DATA/learned/models.json`（$h_s$、$S/N$）与 `learned/behavior.json`（$p_c$）；宿主自动压缩阈值 $H$ 严格按用户配置、宿主上报上限与模型规格确定（如 Gemini 4 = `512k`、Claude Opus = `272k`、Claude Sonnet = `200k`），不从历史压缩回落反推，避免手动 `/compact` 干扰。
-   - 内置 `doctor`、`status`、`scan-history`、`review-observe`、`replay`、`pack-check` 六个零依赖诊断、复盘与发布工具。
+1. **零输入拦截、零每步 Hook 延迟**：
+   - `hooks.json` 默认仅挂载 `Stop` Hook，彻底移除 `PreInvocation` 在每次工具调用上带来的 ~370–470ms Windows Node 冷启动阻塞（30 步长任务直省 10–15 秒）。
+   - `pre_turn` 与 `mid_task` 默认关闭：你发送任何消息都不会被打断；极少数单轮直接冲顶的任务放心交给 Antigravity 原生进程内 512k 压缩处理。
+2. **两层互补的回合后静默压缩（默认开启）**：
+   - **贴近 TTL 边界的热缓存静默压（`post_turn_idle`）**：回合完全空闲结束且达到档位水位（**均衡 70%** / **保守 80% 默认**）时，布防热缓存静默定时器（Gemini `900s` TTL → **13 分钟**，Claude `300s` TTL → **4 分钟**），既覆盖日常审阅追问节奏，又赶在缓存失效前享折扣压干净；期间一旦发新消息自动撤销。
+   - **临近上限收尾直压（`post_turn_immediate`）**：回合结束水位已达高线（**均衡 ≥85%** / **保守与仅兜底 ≥88%**）时，防抖 **15 秒**直接静默压，避免下一轮连续追问半途撞 512k 墙。
+   - **跨标签页不抢焦点**：若定时器到点时你正在别的对话标签页打字或近 30 秒内有操作，后台绝不切走页面，自动平滑延后 60 秒再检（最多 5 次）；若停留在目标对话且输入框非空则直接取消。
+3. **多窗口输入框一键压缩按钮与悬浮面板**：
+   - 自动挂载到**所有打开的 Antigravity 窗口**模型选择器右侧，支持深浅主题自适应。
+   - **按钮常驻水位色标**（即使 `mode="off"` 也实时更新、无需悬浮即可感知）：`< 65%` 中性灰、`65%–79%` 琥珀色、`≥ 80%` 橙红色；右下角圆点标识自动开关/单会话静音状态。
+   - **悬浮面板**：实时水位进度条与阈值刻度、全局自动开关、**三档预设切换**（`均衡 70%` / `保守 80%` / `仅兜底 88%`）、倒计时与一键**「取消」**、**仅本对话暂停自动**、**带草稿一键压缩**（`Shift+点击` 或输入框有字时自动浮现按钮发送 `/compact <草稿>`）及**上次压缩战报**。
+4. **自动维护清理与只读诊断工具**：
+   - Sidecar 启动及每小时自动清理 7 天前的已完成/失败队列及 30 天前的旧日志与陈旧状态文件。
+   - 内置 `doctor`、`status`、`scan-history`、`review-observe`、`replay`、`pack-check` 六个零依赖工具。
 
 ---
 
@@ -88,19 +89,23 @@ node scripts/create-shortcut.mjs --remove
 | 配置项 | 默认值 | 环境变量覆盖 | 说明 |
 | :--- | :--- | :--- | :--- |
 | `mode` | `"auto"` | `AGY_SMART_COMPACT_MODE` | `"off"` \| `"observe"`（仅观测记日志）\| `"auto"`（全自动） |
+| `preset` | `"conservative"` | `AGY_SMART_COMPACT_PRESET` | `"balanced"`（70%/85%）\| `"conservative"`（80%/88%）\| `"guard"`（仅 88% 兜底） |
 | `lang` | `"auto"` | `AGY_SMART_COMPACT_LANG` | `"auto"` \| `"zh"` \| `"en"` |
-| `triggers.preTurn` | `true` | — | 任务开始前主力触发器（`0.50H`） |
-| `triggers.midTask` | `true` | — | 轮内安全网触发器（`0.85H`，受 S9 异步守卫保护） |
-| `triggers.idleEdge` | `false` | `AGY_SMART_COMPACT_IDLE_EDGE` | 可选 TTL 临界热压缩（适合短 TTL 模型按需开启） |
+| `triggers.postTurn` | `true` | `AGY_SMART_COMPACT_POST_TURN` | 回合后无打扰两层静默压缩（主开关） |
+| `triggers.preTurn` | `false` | `AGY_SMART_COMPACT_PRE_TURN` | 可选发消息前拦截（需在 `hooks.json` 手动启用 `PreInvocation`） |
+| `triggers.midTask` | `false` | `AGY_SMART_COMPACT_MID_TASK` | 可选轮中安全网（需在 `hooks.json` 手动启用 `PreInvocation`） |
+| `triggers.idleEdge` | `false` | `AGY_SMART_COMPACT_IDLE_EDGE` | 旧版成本门槛 TTL 临界压缩 |
 | `triggers.turnEnd` | `false` | `AGY_SMART_COMPACT_TURN_END` | 可选 `Stop` 应急压缩（`0.95H`） |
-| `ratios.pre` | `0.50` | `AGY_SMART_COMPACT_RATIO_PRE` | `pre_turn` 相对宿主阈值 $H$ 的比例 |
-| `ratios.mid` | `0.85` | `AGY_SMART_COMPACT_RATIO_MID` | `mid_task` 相对宿主阈值 $H$ 的比例 |
+| `postTurn.idleDelaySec` | `null`（自动） | — | 覆盖静默等待秒数（默认 Gemini 13 分钟 / Claude 4 分钟） |
+| `postTurn.immediateDebounceSec` | `15` | — | 高水位收尾直压防抖秒数 |
+| `postTurn.deferDelaySec` | `60` | — | 跨标签页用户活跃时的静默延后间隔（秒） |
+| `ui.composerButton` | `true` | — | 启用多窗口输入框一键压缩按钮与悬浮面板 |
+| `ui.warnRatio` / `ui.highRatio` | `0.65` / `0.80` | — | 按钮水位色标线（琥珀色 / 橙红色） |
+| `retention` | `{ doneDays: 7, failedDays: 7, logDays: 30, stateDays: 30 }` | — | 定期自动清理保留天数 |
 | `cooldownMinutes` | `15` | `AGY_SMART_COMPACT_COOLDOWN_MIN` | 两次压缩间的最小冷却分钟数 |
 | `minGrowthTokens` | `40000` | `AGY_SMART_COMPACT_MIN_GROWTH` | 冷却期内再次触发所需的最小上下文净增量 |
 | `cdp.port` | `"auto"` | `AGY_SMART_COMPACT_CDP_PORT` | `"auto"`（自动读取 `DevToolsActivePort`）或显式本地端口 |
 | `ttlDefaults` | `{ claude: 300, gemini: 900, default: 300 }` | — | 各模型族默认缓存 TTL（秒） |
-| `maxRetries` | `1` | — | CDP 失败重试次数 |
-| `fallbackResume` | `true` | — | CDP 失败后自动用 `agentapi send-message` 续跑被暂停的轮次 |
 | `absoluteThresholds` | `{}` | — | 按模型名手动覆盖宿主阈值 $H$（钳制范围 `16000`–`2000000`） |
 
 ---

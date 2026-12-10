@@ -85,7 +85,9 @@ export function collectStatus({
       ratioPct,
       hitRate: st.hitRate,
       phase: st.phase,
+      autoMuted: Boolean(st.autoMuted),
       timerInSec,
+      timerKind: st.timerKind || null,
       lastCompactionAgoMin,
       lastStepAt: st.lastStepAt,
     });
@@ -95,6 +97,7 @@ export function collectStatus({
 
   return {
     mode: config.mode,
+    preset: config.preset || 'conservative',
     triggers: config.triggers,
     dataDir,
     queue: {
@@ -115,9 +118,9 @@ export function collectStatus({
 
 export function formatStatusReport(status) {
   const lines = [];
-  lines.push(`agy-smart-compact status (mode=${status.mode})`);
+  lines.push(`agy-smart-compact status (mode=${status.mode}, preset=${status.preset || 'conservative'})`);
   lines.push(
-    `Triggers: preTurn=${status.triggers.preTurn} midTask=${status.triggers.midTask} idleEdge=${status.triggers.idleEdge} turnEnd=${status.triggers.turnEnd}`
+    `Triggers: postTurn=${status.triggers.postTurn} preTurn=${status.triggers.preTurn} midTask=${status.triggers.midTask} idleEdge=${status.triggers.idleEdge} turnEnd=${status.triggers.turnEnd}`
   );
   lines.push(
     `Queue: pending=${status.queue.pending} processing=${status.queue.processing} done=${status.queue.done} failed=${status.queue.failed}`
@@ -136,7 +139,11 @@ export function formatStatusReport(status) {
     lines.push('  cidHash  | phase       | N / H (pct)        | hitRate | model');
     for (const s of status.sessions.slice(0, 15)) {
       const nk = `${Math.round(s.contextTokens / 1000)}k/${Math.round(s.hostThreshold / 1000)}k (${s.ratioPct}%)`;
-      const phaseStr = s.timerInSec !== null ? `TIMER(${s.timerInSec}s)` : s.phase;
+      const phaseStr = s.autoMuted
+        ? 'MUTED'
+        : s.timerInSec !== null
+          ? `TIMER(${s.timerInSec}s)`
+          : s.phase;
       lines.push(
         `  ${s.cidHash.padEnd(8)} | ${phaseStr.padEnd(11)} | ${nk.padEnd(18)} | ${String(s.hitRate).padEnd(7)} | ${s.model}`
       );

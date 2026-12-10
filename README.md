@@ -2,27 +2,27 @@
 
 [中文文档](./README.zh-CN.md)
 
-A **cache-aware automatic context compaction plugin** for **Google Antigravity Desktop** (Node.js ESM, zero external runtime dependencies).
+A **non-intrusive, cache-aware automatic context compaction plugin** with an integrated **composer UI control** for **Google Antigravity Desktop** (Node.js ESM, zero external runtime dependencies).
 
-It reads real token telemetry from Antigravity's native `transcript.jsonl`, compares the marginal cost of compacting now vs. keeping a bloated context under prompt-caching economics, and silently dispatches native `/compact` via local Chrome DevTools Protocol (`127.0.0.1`) — with automatic `agentapi send-message` fallback resume so paused turns never stall.
+It reads real token telemetry from Antigravity's native `transcript.jsonl`, keeps your full context capacity usable without ever intercepting your messages or mid-task agent loops, and silently dispatches native `/compact` via local Chrome DevTools Protocol (`127.0.0.1`) at clean post-turn boundaries.
 
 ---
 
 ## Key Features
 
-1. **Real Token Telemetry**: Parses `input_tokens`, `cache_read_tokens`, `output_tokens`, and `SYSTEM|CHECKPOINT` steps directly from `transcript.jsonl` (`N = input_tokens + cache_read_tokens`, zero token-estimation guesswork).
-2. **Cache-Aware Cost Model**: Weighs cache-read discount $d$, summary output cost ratio $r$, post-compact size $S$, and compaction's own cache hit rate $h_s$. Defaults to **Plan A**:
-   - **`pre_turn` (primary, ON)**: Evaluates at turn start (`invocationNum === 0`, $T_{\text{pre}} = 0.50H$). Within Gemini's ~15–19 min implicit cache window (default TTL `900s`), `pre_turn` naturally gets warm compaction ($h_s \approx 0.945$).
-   - **`mid_task` (safety net, ON)**: Fires mid-loop at $T_{\text{mid}} = 0.85H$ (bypassing cooldown at $0.95H$), strictly gated by S9 async checks so active background commands or subagents are never interrupted.
-   - **`idle_edge` (optional, OFF by default)**: Arms a TTL-edge timer (`lastStepAt + TTL - 45s`) on idle turn end if expected net value $E > 0$ and $h_s \ge 0.70$; cancels 100% if the user returns early.
-   - **`turn_end` (emergency, OFF by default)**: Optional `Stop` hook fallback at $\ge 0.95H$ if a future host update changes auto-compaction timing.
-3. **Silent Local CDP Dispatch + Never-Stall Fallback**:
-   - Auto-discovers Antigravity's active random CDP port from `%APPDATA%\Antigravity\DevToolsActivePort` (no fixed port or restart required on standard installs).
-   - Uses a verified 2-step Lexical chip sequence (`/compact` -> `Enter` -> `' ' + singleLineTail` -> `Enter`) with double route verification and empty-input guards.
-   - Never steals window focus (`Page.bringToFront` is never called).
-   - If CDP fails after retries on any paused turn (`pre_turn` / `mid_task`), releases its lock first and invokes `agentapi send-message` (without `--as-user`, preserving model and hot KV cache) so the conversation always resumes.
-4. **Online Self-Calibration & Diagnostics**:
-   - Automatically refines per-model $h_s$, post-compact ratio $S/N$, and continue-after-TTL probability $p_c$ into `PLUGIN_DATA/learned/` (while host threshold $H$ is resolved from user config, host-reported limits, and verified model specs — e.g. Gemini 4 = `512k`, Claude Opus = `272k`, Claude Sonnet = `200k` — never drop-inferred from manual `/compact`).
+1. **Zero Input Interception & Zero Per-Step Hook Latency**:
+   - Registers only the `Stop` hook in `hooks.json` by default (eliminating ~370–470ms Windows Node cold-start overhead on every tool invocation inside long turns).
+   - `pre_turn` and `mid_task` are OFF by default: user prompts are never intercepted, and rare single-turn bursts hitting the 512k ceiling are left to Antigravity's native in-process compaction.
+2. **Two-Tier Post-Turn Silent Compaction (Default ON)**:
+   - **Preset idle warm compaction (`post_turn_idle`)**: When a turn ends completely idle at the preset threshold (**Balanced 70%** / **Conservative 80% default**), arms a silent background timer tuned right inside the model's hot KV-cache TTL (**13 min** for Gemini `900s` TTL, **4 min** for Claude `300s` TTL) — covering normal review/follow-up pauses while still compacting warm. Any new message cancels the timer automatically.
+   - **High-watermark immediate wrap-up (`post_turn_immediate`)**: When a turn ends near the ceiling (**≥ 85%** Balanced / **≥ 88%** Conservative & Guard), arms a short **15s debounce** silent compact so the next turn starts clean before hitting the 512k wall.
+   - **Cross-tab non-disruptive guard**: If the timer fires while you are typing or active (within 30s) in another conversation tab, it smoothly defers by 60s (up to 5 times) rather than switching tabs or stealing focus.
+3. **Multi-Window Composer Button & Upward Control Panel**:
+   - Mounts a compact one-click compress button right next to Antigravity's model selector across **all open Antigravity windows**.
+   - **Live watermark tint on the button** (even without hovering, and even when `mode="off"`): neutral `< 65%`, amber `65%–79%`, coral-red `≥ 80%`.
+   - **Hover popover**: live watermark bar & threshold marker, global auto-compact toggle, **3-tier preset switcher** (`Balanced 70%` / `Conservative 80%` / `Guard 88%`), active countdown with 1-click **Cancel**, **per-conversation mute**, **draft-aware compact** (`Shift+Click` or popover button to send `/compact <draft>`), and **last compaction summary**.
+4. **Online Self-Calibration, Automatic Pruning & Diagnostics**:
+   - Periodically prunes stale `queue/done`, `queue/failed` (> 7d), logs and idle session states (> 30d).
    - Includes zero-dependency CLI tools: `doctor`, `status`, `scan-history`, `review-observe`, `replay`, and `pack-check`.
 
 ---
@@ -90,19 +90,23 @@ Config file path: `%USERPROFILE%\.gemini\antigravity\plugin_data\agy-smart-compa
 | Key | Default | Environment Override | Description |
 | :--- | :--- | :--- | :--- |
 | `mode` | `"auto"` | `AGY_SMART_COMPACT_MODE` | `"off"` \| `"observe"` (log only) \| `"auto"` |
+| `preset` | `"conservative"` | `AGY_SMART_COMPACT_PRESET` | `"balanced"` (70%/85%) \| `"conservative"` (80%/88%) \| `"guard"` (88% only) |
 | `lang` | `"auto"` | `AGY_SMART_COMPACT_LANG` | `"auto"` \| `"zh"` \| `"en"` |
-| `triggers.preTurn` | `true` | — | Primary trigger at turn start (`0.50H`) |
-| `triggers.midTask` | `true` | — | Mid-loop safety net (`0.85H`, S9 async-guarded) |
-| `triggers.idleEdge` | `false` | `AGY_SMART_COMPACT_IDLE_EDGE` | Optional TTL-edge warm compaction |
+| `triggers.postTurn` | `true` | `AGY_SMART_COMPACT_POST_TURN` | Non-intrusive post-turn idle + high-watermark compaction |
+| `triggers.preTurn` | `false` | `AGY_SMART_COMPACT_PRE_TURN` | Optional turn-start interception (requires `PreInvocation` hook) |
+| `triggers.midTask` | `false` | `AGY_SMART_COMPACT_MID_TASK` | Optional mid-loop safety net (requires `PreInvocation` hook) |
+| `triggers.idleEdge` | `false` | `AGY_SMART_COMPACT_IDLE_EDGE` | Legacy cost-gated TTL-edge trigger |
 | `triggers.turnEnd` | `false` | `AGY_SMART_COMPACT_TURN_END` | Emergency `Stop` trigger (`0.95H`) |
-| `ratios.pre` | `0.50` | `AGY_SMART_COMPACT_RATIO_PRE` | `pre_turn` threshold ratio relative to host $H$ |
-| `ratios.mid` | `0.85` | `AGY_SMART_COMPACT_RATIO_MID` | `mid_task` threshold ratio relative to host $H$ |
+| `postTurn.idleDelaySec` | `null` (auto) | — | Override idle delay (auto: `TTL-120s` for Gemini=13m, `TTL-60s` for Claude=4m) |
+| `postTurn.immediateDebounceSec` | `15` | — | Debounce seconds before high-watermark post-turn compaction |
+| `postTurn.deferDelaySec` | `60` | — | Deferral interval when user is active in another tab |
+| `ui.composerButton` | `true` | — | Show multi-window composer compress button and popover |
+| `ui.warnRatio` / `ui.highRatio` | `0.65` / `0.80` | — | Button watermark tint thresholds (amber / coral-red) |
+| `retention` | `{ doneDays: 7, failedDays: 7, logDays: 30, stateDays: 30 }` | — | Periodic background cleanup thresholds |
 | `cooldownMinutes` | `15` | `AGY_SMART_COMPACT_COOLDOWN_MIN` | Cooldown window after a compaction |
 | `minGrowthTokens` | `40000` | `AGY_SMART_COMPACT_MIN_GROWTH` | Minimum token growth to re-trigger within cooldown |
 | `cdp.port` | `"auto"` | `AGY_SMART_COMPACT_CDP_PORT` | `"auto"` (`DevToolsActivePort`) or explicit local port |
 | `ttlDefaults` | `{ claude: 300, gemini: 900, default: 300 }` | — | Per-family default cache TTL in seconds |
-| `maxRetries` | `1` | — | Max CDP retries before `agentapi` fallback resume |
-| `fallbackResume` | `true` | — | Auto-resume paused turns via `agentapi send-message` on CDP failure |
 | `absoluteThresholds` | `{}` | — | Per-model host threshold $H$ overrides (`16000`–`2000000`) |
 
 ---

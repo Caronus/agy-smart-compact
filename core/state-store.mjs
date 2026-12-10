@@ -32,13 +32,17 @@ export function createInitialState(cid) {
     reportedMaxTokens: null,
     invocationsEma: 8,
     lastCompactionAt: 0,
+    lastCompactionPreTokens: 0,
     lastCompactionTokens: 0,
     fullyIdle: true,
+    autoMuted: false,
+    midTaskBackoffUntil: 0,
     phase: 'IDLE', // IDLE | TIMER | PAUSED | DISPATCHING
     lockOwner: null,
     lockExpiresAt: 0,
     timerReqId: null,
     timerFireAt: 0,
+    timerKind: null,
   };
 }
 
@@ -90,4 +94,64 @@ export function appendDecisionLog(dataDir, entry) {
   fs.mkdirSync(path.dirname(logFile), { recursive: true });
   const line = JSON.stringify({ ts: Date.now(), ...entry }) + '\n';
   fs.appendFileSync(logFile, line, 'utf8');
+}
+
+function pruneDirByAge(dirPath, maxAgeMs, { nowMs, matchFn, shouldDeleteFn = null }) {
+  if (!dirPath || !Number.isFinite(maxAgeMs) || maxAgeMs <= 0 || !fs.existsSync(dirPath)) return 0;
+  let removed = 0;
+  const cutoff = nowMs - maxAgeMs;
+  for (const name of fs.readdirSync(dirPath)) {
+    if (!matchFn(name)) continue;
+    const full = path.join(dirPath, name);
+    try {
+      const st = fs.statSync(full);
+      if (!st.isFile() || st.mtimeMs >= cutoff) continue;
+      if (shouldDeleteFn && !shouldDeleteFn(full)) continue;
+      fs.unlinkSync(full);
+      removed++;
+    } catch {
+      // ignore transient errors
+    }
+  }
+  return removed;
+}
+
+/**
+ * Periodic maintenance cleanup for PLUGIN_DATA to prevent unbounded file growth.
+ * Preserves active/muted sessions and recent artifacts.
+ */
+export function prunePluginData(dataDir, { retention = {}, nowMs = Date.now() } = {}) {
+  if (!dataDir) return { done: 0, failed: 0, logs: 0, state: 0, total: 0 };
+  const DAY_MS = 24 * 60 * 60 * 1000;
+  const doneDays = Number.isFinite(retention.doneDays) ? retention.doneDays : 7;
+  const failedDays = Number.isFinite(retention.failedDays) ? retention.failedDays : 7;
+  const logDays = Number.isFinite(retention.logDays) ? retention.logDays : 30;
+  const stateDays = Number.isFinite(retention.stateDays) ? retention.stateDays : 30;
+
+  const done = pruneDirByAge(path.join(dataDir, 'queue', 'done'), doneDays * DAY_MS, {
+    nowMs,
+    matchFn: (n) => n.endsWith('.json') && !n.includes('.tmp.'),
+  });
+  const failed = pruneDirByAge(path.join(dataDir, 'queue', 'failed'), failedDays * DAY_MS, {
+    nowMs,
+    matchFn: (n) => n.endsWith('.json') && !n.includes('.tmp.'),
+  });
+  const logs = pruneDirByAge(path.join(dataDir, 'logs'), logDays * DAY_MS, {
+    nowMs,
+    matchFn: (n) => n.startsWith('decisions-') && n.endsWith('.jsonl'),
+  });
+  const state = pruneDirByAge(path.join(dataDir, 'state'), stateDays * DAY_MS, {
+    nowMs,
+    matchFn: (n) => n.endsWith('.json') && !n.includes('.tmp.'),
+    shouldDeleteFn: (full) => {
+      try {
+        const parsed = JSON.parse(fs.readFileSync(full, 'utf8'));
+        return (!parsed.phase || parsed.phase === 'IDLE') && !parsed.autoMuted;
+      } catch {
+        return true;
+      }
+    },
+  });
+
+  return { done, failed, logs, state, total: done + failed + logs + state };
 }
