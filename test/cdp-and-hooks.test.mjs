@@ -6,7 +6,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
-import { dispatchCompact, discoverCdpPort } from '../core/cdp-client.mjs';
+import { dispatchCompact, discoverCdpPort, listAppPages, pickAppPage } from '../core/cdp-client.mjs';
 
 /**
  * Minimal RFC 6455 WebSocket server (zero dependencies) for testing CDP client integration.
@@ -216,6 +216,26 @@ describe('cdp-client fake WebSocket integration', () => {
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
+  });
+
+  it('matches both http:// (Antigravity 2.40+) and https:// localhost app pages while rejecting non-app targets', () => {
+    const targets = [
+      { id: 'splash', type: 'page', url: 'data:text/html;charset=utf-8,<html></html>' },
+      { id: 'ext', type: 'page', url: 'https://example.com/c/11111111-2222-3333-4444-555555555555' },
+      { id: 'devtools', type: 'page', url: 'http://127.0.0.1:59946/devtools/inspector.html' },
+      { id: 'plugin', type: 'iframe', url: 'http://127.0.0.1:59946/c/11111111-2222-3333-4444-555555555555' },
+      { id: 'http-chat', type: 'page', url: 'http://127.0.0.1:59946/c/11111111-2222-3333-4444-555555555555?project=demo' },
+      { id: 'http-home-q', type: 'page', url: 'http://127.0.0.1:59946/?project=demo' },
+      { id: 'https-chat', type: 'page', url: 'https://127.0.0.1:53840/c/22222222-2222-3333-4444-555555555555' },
+      { id: 'localhost-home', type: 'page', url: 'http://localhost:59946/' },
+    ];
+    const matched = listAppPages(targets);
+    assert.deepEqual(
+      matched.map((t) => t.id),
+      ['http-chat', 'http-home-q', 'https-chat', 'localhost-home']
+    );
+    const picked = pickAppPage(targets, { targetCid: '11111111-2222-3333-4444-555555555555' });
+    assert.equal(picked.id, 'http-chat');
   });
 
   it('dispatches /compact <tail> via 2-step Lexical chip sequence, switches via sidebar and returns', async () => {

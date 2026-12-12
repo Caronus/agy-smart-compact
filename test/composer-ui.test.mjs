@@ -280,8 +280,8 @@ describe('composer-ui widget & bridge', () => {
       dataDir: tmp,
       env: { AGY_SMART_COMPACT_CDP_PORT: String(port) },
       listTargetsImpl: async () => [
-        { id: 'win-1', type: 'page', url: `https://127.0.0.1:53840/c/${TEST_CID}`, webSocketDebuggerUrl: `ws://127.0.0.1:${port}/p1` },
-        { id: 'win-2', type: 'page', url: 'https://127.0.0.1:53840/', webSocketDebuggerUrl: `ws://127.0.0.1:${port}/p2` },
+        { id: 'win-1', type: 'page', url: `http://127.0.0.1:59946/c/${TEST_CID}?project=demo`, webSocketDebuggerUrl: `ws://127.0.0.1:${port}/p1` },
+        { id: 'win-2', type: 'page', url: 'https://127.0.0.1:53840/?project=demo', webSocketDebuggerUrl: `ws://127.0.0.1:${port}/p2` },
       ],
     });
     try {

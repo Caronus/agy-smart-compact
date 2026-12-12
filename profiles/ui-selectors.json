@@ -1,6 +1,6 @@
 {
   "default": {
-    "pageUrlPattern": "^https://127\\.0\\.0\\.1(?::\\d+)?(?:/c/|/$|$)",
+    "pageUrlPattern": "^https?://(?:127\\.0\\.0\\.1|localhost)(?::\\d+)?(?:/c/|/(?:\\?|$)|$)",
     "routeCidPattern": "^/c/([^/]+)",
     "inputSelector": "div[role=\"combobox\"][contenteditable=\"true\"][aria-label=\"Message input\"][data-lexical-editor]",
     "lexicalDecoratorSelector": "[data-lexical-decorator=\"true\"]",

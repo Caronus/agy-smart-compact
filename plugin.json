@@ -2,7 +2,7 @@
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "agy-smart-compact",
   "displayName": "Smart Compact",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Non-intrusive post-turn automatic context compaction plugin with live watermark composer controls for Google Antigravity desktop.",
   "license": "MIT",
   "keywords": [
