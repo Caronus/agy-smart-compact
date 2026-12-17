@@ -72,13 +72,30 @@ export function loadLearnedBehavior(dataDir, defaultPc = 0.5) {
 }
 
 const EXPLICIT_1M_TAG_RE = /(?:^|[-_/\s[(])(?:1m|1000k)\b/i;
+const CLAUDE_LARGE_CONTEXT_RE =
+  /claude[-_.\s]*(?:(?:opus|sonnet|haiku)[-_.\s]*(?:5(?:[._-]\d+)?|4[._-][678])|(?:5(?:[._-]\d+)?|4[._-][678])[-_.\s]*(?:opus|sonnet|haiku))\b/i;
 
 /**
- * Merge builtin profiles, host-reported limits, learned hs/ratio, and user config overrides.
+ * Return a session's reportedMaxTokens only if it belongs to the active model
+ * (prevents cross-model leakage when switching models inside one conversation).
+ */
+export function getSessionReportedMaxTokens(state, modelName = '') {
+  const max = state?.reportedMaxTokens;
+  if (!Number.isFinite(max) || max < MIN_THRESHOLD_TOKENS) return null;
+  const boundModel = typeof state?.reportedMaxTokensModel === 'string' ? state.reportedMaxTokensModel.trim() : '';
+  const activeModel = typeof modelName === 'string' ? modelName.trim() : '';
+  if (boundModel && activeModel && boundModel !== activeModel) return null;
+  return clampThreshold(max);
+}
+
+/**
+ * Merge builtin profiles, host-reported limits, observed host limits, learned hs/ratio, and user config overrides.
  * Note (D6 revised): hostThreshold H is NEVER inferred from historical/online compaction drops
  * because Antigravity does not distinguish manual /compact from host auto-compaction in transcript.jsonl.
- * Priority for H: user absoluteThresholds -> user profile override -> host-reported maxTokenLimit ->
- * builtin model spec -> explicit 1m tag -> family default (Gemini 4 = 512k).
+ * Priority for H:
+ *   user absoluteThresholds -> user profile override -> live session reportedMaxTokens ->
+ *   per-model hostObservedThreshold (from transcript/UI) -> builtin model spec ->
+ *   explicit 1m tag -> Claude 1M-window generation (840k) -> family default (Gemini 4 = 512k).
  */
 export function resolveModelProfile(
   modelName,
@@ -106,28 +123,53 @@ export function resolveModelProfile(
       ? learned.ttlSec
       : familyTtlDefault;
 
-  // Host threshold H: user absoluteThresholds -> userOverride -> host-reported limit -> modelBase -> 1m tag -> familyBase
+  // Host threshold H resolution (strictly never using legacy drop-inferred learned.hostThreshold)
   const hasReportedLimit = Number.isFinite(reportedMaxTokens) && reportedMaxTokens >= MIN_THRESHOLD_TOKENS;
-  const rawHostThreshold =
-    Number.isFinite(config?.absoluteThresholds?.[key])
-      ? config.absoluteThresholds[key]
-      : Number.isFinite(userOverride.hostThreshold)
-        ? userOverride.hostThreshold
-        : hasReportedLimit
-          ? reportedMaxTokens
-          : Number.isFinite(modelBase.hostThreshold)
-            ? modelBase.hostThreshold
-            : EXPLICIT_1M_TAG_RE.test(key)
-              ? 1000000
-              : familyBase.hostThreshold;
+  const hasObservedHostLimit =
+    Number.isFinite(learned.hostObservedThreshold) && learned.hostObservedThreshold >= MIN_THRESHOLD_TOKENS;
+  const hasExplicit1m = EXPLICIT_1M_TAG_RE.test(key);
+  const isClaudeLargeContext = !hasExplicit1m && CLAUDE_LARGE_CONTEXT_RE.test(key);
+
+  let rawHostThreshold;
+  let hostThresholdSource;
+  if (Number.isFinite(config?.absoluteThresholds?.[key])) {
+    rawHostThreshold = config.absoluteThresholds[key];
+    hostThresholdSource = 'user_absolute';
+  } else if (Number.isFinite(userOverride.hostThreshold)) {
+    rawHostThreshold = userOverride.hostThreshold;
+    hostThresholdSource = 'user_profile';
+  } else if (hasReportedLimit) {
+    rawHostThreshold = reportedMaxTokens;
+    hostThresholdSource = 'host_session';
+  } else if (hasObservedHostLimit) {
+    rawHostThreshold = learned.hostObservedThreshold;
+    hostThresholdSource = 'host_observed';
+  } else if (Number.isFinite(modelBase.hostThreshold)) {
+    rawHostThreshold = modelBase.hostThreshold;
+    hostThresholdSource = 'builtin_model';
+  } else if (hasExplicit1m) {
+    rawHostThreshold = 1000000;
+    hostThresholdSource = 'model_pattern';
+  } else if (isClaudeLargeContext) {
+    rawHostThreshold = 840000;
+    hostThresholdSource = 'model_pattern';
+  } else {
+    rawHostThreshold = familyBase.hostThreshold;
+    hostThresholdSource = 'family_default';
+  }
 
   const hostThreshold = clampThreshold(rawHostThreshold);
+  const baseContextWindow =
+    userOverride.contextWindow ??
+    modelBase.contextWindow ??
+    (hasExplicit1m || isClaudeLargeContext ? 1000000 : familyBase.contextWindow);
 
   const profile = {
     model: key || 'unknown',
     family,
-    contextWindow: userOverride.contextWindow ?? modelBase.contextWindow ?? familyBase.contextWindow,
+    contextWindow: Math.max(baseContextWindow || 0, hostThreshold),
     hostThreshold,
+    hostThresholdSource,
     ttlSec,
     cacheDiscount: userOverride.cacheDiscount ?? modelBase.cacheDiscount ?? familyBase.cacheDiscount,
     outputPriceRatio:

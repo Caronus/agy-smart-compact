@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { recordObservedHostThreshold } from '../../core/calibration.mjs';
 import {
   discoverCdpPort,
   dispatchCompact,
@@ -9,7 +10,14 @@ import {
   loadSelectors,
 } from '../../core/cdp-client.mjs';
 import { COMPACT_PRESETS, loadConfig } from '../../core/config.mjs';
-import { loadLearnedModels, resolveModelProfile } from '../../core/model-profiles.mjs';
+import {
+  clampThreshold,
+  getSessionReportedMaxTokens,
+  loadLearnedModels,
+  MAX_THRESHOLD_TOKENS,
+  MIN_THRESHOLD_TOKENS,
+  resolveModelProfile,
+} from '../../core/model-profiles.mjs';
 import { cancelPendingRequests, listPendingRequests } from '../../core/queue.mjs';
 import {
   appendDecisionLog,
@@ -25,6 +33,67 @@ import { readTranscriptTail } from '../../core/transcript-reader.mjs';
 export const COMPOSER_BRIDGE_BINDING = '__agySmartCompactBridgeV1';
 const CID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const NON_PAUSING_KINDS = ['post_turn_idle', 'post_turn_immediate', 'idle_edge', 'turn_end'];
+
+export function parseCompactTokenCount(raw) {
+  if (typeof raw !== 'string') return null;
+  const cleaned = raw.trim().replace(/,/g, '');
+  const m = /^(\d+(?:\.\d+)?)\s*([kKmM])?$/.exec(cleaned);
+  if (!m) return null;
+  const num = Number(m[1]);
+  if (!Number.isFinite(num) || num < 0) return null;
+  const unit = (m[2] || '').toLowerCase();
+  const mult = unit === 'm' ? 1000000 : unit === 'k' ? 1000 : 1;
+  return Math.round(num * mult);
+}
+
+/**
+ * Extract `{ usedTokens, maxTokens }` from a host/composer context capacity label
+ * such as `Ctx 45% (380.6K / 840K)` or `Context: 120,000 / 512,000`.
+ */
+export function parseContextCapacityText(text) {
+  if (typeof text !== 'string' || !text.trim()) return null;
+  const re = /(\d[\d,]*(?:\.\d+)?\s*[kKmM]?)\s*\/\s*(\d[\d,]*(?:\.\d+)?\s*[kKmM]?)/g;
+  let match;
+  while ((match = re.exec(text)) !== null) {
+    const usedTokens = parseCompactTokenCount(match[1]);
+    const maxTokens = parseCompactTokenCount(match[2]);
+    if (
+      usedTokens === null ||
+      maxTokens === null ||
+      maxTokens < MIN_THRESHOLD_TOKENS ||
+      maxTokens > MAX_THRESHOLD_TOKENS
+    ) {
+      continue;
+    }
+    if (usedTokens > maxTokens * 2.5) continue;
+    return { usedTokens, maxTokens };
+  }
+  return null;
+}
+
+/**
+ * Verify a DOM-observed `(usedTokens / maxTokens)` pair matches the active conversation's
+ * transcript contextTokens before trusting or persisting it (prevents tab-switch races).
+ */
+export function isConsistentObservedHostContext(observed, sessionState) {
+  if (!observed || typeof observed !== 'object') return false;
+  const maxTokens = Number(observed.maxTokens);
+  const usedTokens = Number(observed.usedTokens);
+  if (
+    !Number.isFinite(maxTokens) ||
+    maxTokens < MIN_THRESHOLD_TOKENS ||
+    maxTokens > MAX_THRESHOLD_TOKENS
+  ) {
+    return false;
+  }
+  const model = typeof sessionState?.model === 'string' ? sessionState.model.trim() : '';
+  const ctx = Number(sessionState?.contextTokens);
+  if (!model || !Number.isFinite(ctx) || ctx <= 0) return false;
+  if (!Number.isFinite(usedTokens) || usedTokens <= 0) return false;
+  const diff = Math.abs(usedTokens - ctx);
+  const maxAllowedDiff = Math.max(40000, Math.round(Math.max(usedTokens, ctx) * 0.35));
+  return diff <= maxAllowedDiff;
+}
 
 function readRawConfigFile(configPath) {
   try {
@@ -70,9 +139,29 @@ function syncLiveSessionState({ dataDir, env = process.env, cid, nowMs = Date.no
     if (!tail.exists) return state;
 
     const tel = computeTelemetry(tail.steps, state);
+    const nextModel = tel.model || state.model;
+    const sessionReportedMax = tel.reportedMaxTokens ?? getSessionReportedMaxTokens(state, nextModel);
+    const sessionReportedModel =
+      tel.reportedMaxTokens !== null
+        ? tel.reportedMaxTokensModel || nextModel
+        : sessionReportedMax !== null
+          ? state.reportedMaxTokensModel || nextModel
+          : '';
+    if (tel.reportedMaxTokens !== null && nextModel) {
+      try {
+        recordObservedHostThreshold(dataDir, {
+          model: nextModel,
+          maxTokens: tel.reportedMaxTokens,
+          source: 'transcript',
+          nowMs,
+        });
+      } catch {
+        // Best-effort host limit persistence
+      }
+    }
     const next = {
       ...state,
-      model: tel.model || state.model,
+      model: nextModel,
       lastStepIdx: tel.lastStepIdx,
       lastOffset: tail.nextOffset,
       lastTranscriptSize: tail.size,
@@ -81,7 +170,8 @@ function syncLiveSessionState({ dataDir, env = process.env, cid, nowMs = Date.no
       hitRate: tel.h,
       gAvg: tel.gAvg,
       lastStepAt: tel.lastStepAt,
-      reportedMaxTokens: tel.reportedMaxTokens ?? state.reportedMaxTokens ?? null,
+      reportedMaxTokens: sessionReportedMax,
+      reportedMaxTokensModel: sessionReportedModel,
     };
 
     if (tel.compactionDetected) {
@@ -119,7 +209,13 @@ function syncLiveSessionState({ dataDir, env = process.env, cid, nowMs = Date.no
   return state;
 }
 
-function getEffectiveUiState({ dataDir, env = process.env, cid = '', nowMs = Date.now() }) {
+function getEffectiveUiState({
+  dataDir,
+  env = process.env,
+  cid = '',
+  nowMs = Date.now(),
+  observedHostContext = null,
+}) {
   const config = loadConfig(dataDir, env);
   const mode = config.mode || 'auto';
   const autoEnabled = mode === 'auto';
@@ -137,11 +233,46 @@ function getEffectiveUiState({ dataDir, env = process.env, cid = '', nowMs = Dat
   let lastCompactionPreTokens = 0;
   let lastCompactionTokens = 0;
 
-  const learnedModels = loadLearnedModels(dataDir);
+  let learnedModels = loadLearnedModels(dataDir);
   let profile = resolveModelProfile('', { config, learnedModels });
 
   if (cid && CID_RE.test(cid)) {
     st = syncLiveSessionState({ dataDir, env, cid, nowMs });
+
+    // Inherit live host capacity observed from the composer DOM after verifying consistency
+    if (observedHostContext && isConsistentObservedHostContext(observedHostContext, st)) {
+      const observedMax = clampThreshold(observedHostContext.maxTokens);
+      const observedSource =
+        typeof observedHostContext.source === 'string' && observedHostContext.source.trim()
+          ? observedHostContext.source.trim()
+          : 'composer_dom';
+      if (st.reportedMaxTokens !== observedMax || st.reportedMaxTokensModel !== st.model) {
+        st = {
+          ...st,
+          reportedMaxTokens: observedMax,
+          reportedMaxTokensModel: st.model,
+        };
+        try {
+          writeSessionState(dataDir, cid, st);
+        } catch {
+          // Best-effort session state sync
+        }
+      }
+      try {
+        const res = recordObservedHostThreshold(dataDir, {
+          model: st.model,
+          maxTokens: observedMax,
+          source: observedSource,
+          nowMs,
+        });
+        if (res?.updated) {
+          learnedModels = loadLearnedModels(dataDir);
+        }
+      } catch {
+        // Best-effort per-model host threshold cache
+      }
+    }
+
     contextTokens = Number.isFinite(st.contextTokens) ? st.contextTokens : 0;
     phase = st.phase || 'IDLE';
     autoMuted = Boolean(st.autoMuted);
@@ -168,7 +299,7 @@ function getEffectiveUiState({ dataDir, env = process.env, cid = '', nowMs = Dat
     profile = resolveModelProfile(st.model || '', {
       config,
       learnedModels,
-      reportedMaxTokens: st.reportedMaxTokens ?? null,
+      reportedMaxTokens: getSessionReportedMaxTokens(st, st.model || ''),
     });
   }
 
@@ -193,6 +324,7 @@ function getEffectiveUiState({ dataDir, env = process.env, cid = '', nowMs = Dat
     highRatio,
     contextTokens,
     hostThreshold,
+    hostThresholdSource: profile.hostThresholdSource || 'family_default',
     pct,
     level,
     phase,
@@ -245,7 +377,9 @@ export async function handleComposerBridgeMessage(
   const cid = typeof msg.cid === 'string' && CID_RE.test(msg.cid.trim()) ? msg.cid.trim() : '';
 
   if (type === 'get-state') {
-    return getEffectiveUiState({ dataDir, env, cid, nowMs });
+    const observedHostContext =
+      msg.observedHostContext && typeof msg.observedHostContext === 'object' ? msg.observedHostContext : null;
+    return getEffectiveUiState({ dataDir, env, cid, nowMs, observedHostContext });
   }
 
   if (type === 'toggle-auto') {
@@ -486,6 +620,65 @@ function browserWidgetBootstrap(bindingName, version, inputSelector, decoratorSe
     return m ? m[1] : '';
   }
 
+  function parseCompactTokenCount(raw) {
+    if (typeof raw !== 'string') return null;
+    const cleaned = raw.trim().replace(/,/g, '');
+    const m = /^(\d+(?:\.\d+)?)\s*([kKmM])?$/.exec(cleaned);
+    if (!m) return null;
+    const num = Number(m[1]);
+    if (!Number.isFinite(num) || num < 0) return null;
+    const unit = (m[2] || '').toLowerCase();
+    const mult = unit === 'm' ? 1000000 : unit === 'k' ? 1000 : 1;
+    return Math.round(num * mult);
+  }
+
+  function parseContextCapacityText(text) {
+    if (typeof text !== 'string' || !text.trim()) return null;
+    const re = /(\d[\d,]*(?:\.\d+)?\s*[kKmM]?)\s*\/\s*(\d[\d,]*(?:\.\d+)?\s*[kKmM]?)/g;
+    let match;
+    while ((match = re.exec(text)) !== null) {
+      const usedTokens = parseCompactTokenCount(match[1]);
+      const maxTokens = parseCompactTokenCount(match[2]);
+      if (usedTokens === null || maxTokens === null || maxTokens < 16000 || maxTokens > 2000000) continue;
+      if (usedTokens > maxTokens * 2.5) continue;
+      return { usedTokens, maxTokens };
+    }
+    return null;
+  }
+
+  function observeHostContextFromDom() {
+    try {
+      const pulseHost = document.querySelector('#ag-pulse-status-bar');
+      if (pulseHost && pulseHost.shadowRoot) {
+        const nodes = pulseHost.shadowRoot.querySelectorAll(
+          '[aria-label*="上下文" i], [aria-label*="context" i], [title*="Ctx " i], [title*="Context " i], #context-tokens'
+        );
+        for (const el of nodes) {
+          const candidates = [el.getAttribute('title'), el.getAttribute('aria-label'), el.textContent];
+          for (const text of candidates) {
+            const parsed = parseContextCapacityText(text || '');
+            if (parsed) return { ...parsed, source: 'composer_dom' };
+          }
+        }
+      }
+
+      const nativeNodes = document.querySelectorAll(
+        '[data-testid*="context" i], [aria-label*="context window" i], [aria-label*="上下文窗口" i], [title*="context window" i], [title*="Ctx " i]'
+      );
+      for (const el of nativeNodes) {
+        if (el.closest && (el.closest(`#${HOST_ID}`) || el.closest(`#${POP_HOST_ID}`))) continue;
+        const candidates = [el.getAttribute('title'), el.getAttribute('aria-label'), el.textContent];
+        for (const text of candidates) {
+          const parsed = parseContextCapacityText(text || '');
+          if (parsed) return { ...parsed, source: 'composer_dom' };
+        }
+      }
+    } catch {
+      // Best-effort passive DOM observation
+    }
+    return null;
+  }
+
   function detectDarkTheme() {
     try {
       const root = document.documentElement;
@@ -599,6 +792,8 @@ function browserWidgetBootstrap(bindingName, version, inputSelector, decoratorSe
   let refs = null;
   let closeTimer = null;
   let feedbackTimer = null;
+  let settleTimer = null;
+  let cidChangedAt = 0;
   let rafScheduled = false;
   let disposed = false;
 
@@ -1456,8 +1651,24 @@ function browserWidgetBootstrap(bindingName, version, inputSelector, decoratorSe
   async function refreshState() {
     if (disposed) return;
     const cid = getCurrentCid();
-    state.lastCid = cid;
-    const res = await callSidecar({ type: 'get-state', cid });
+    const now = Date.now();
+    if (cid !== state.lastCid) {
+      state.lastCid = cid;
+      cidChangedAt = now;
+      if (settleTimer) clearTimeout(settleTimer);
+      if (cid) {
+        settleTimer = setTimeout(() => {
+          settleTimer = null;
+          void refreshState();
+        }, 1600);
+      }
+    }
+    const settled = Boolean(cid) && (cidChangedAt === 0 || now - cidChangedAt >= 1500);
+    const observedHostContext = settled ? observeHostContextFromDom() : null;
+    const payload = observedHostContext
+      ? { type: 'get-state', cid, observedHostContext }
+      : { type: 'get-state', cid };
+    const res = await callSidecar(payload);
     if (res && res.ok) {
       applyStateResponse(res);
       render();
@@ -1539,6 +1750,7 @@ function browserWidgetBootstrap(bindingName, version, inputSelector, decoratorSe
       clearInterval(countdownTimer);
       if (closeTimer) clearTimeout(closeTimer);
       if (feedbackTimer) clearTimeout(feedbackTimer);
+      if (settleTimer) clearTimeout(settleTimer);
       for (const item of pending.values()) {
         clearTimeout(item.timer);
         item.resolve({ ok: false, reason: 'disposed' });

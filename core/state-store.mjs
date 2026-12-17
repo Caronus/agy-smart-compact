@@ -30,6 +30,7 @@ export function createInitialState(cid) {
     gAvg: 0,
     lastStepAt: 0,
     reportedMaxTokens: null,
+    reportedMaxTokensModel: '',
     invocationsEma: 8,
     lastCompactionAt: 0,
     lastCompactionPreTokens: 0,

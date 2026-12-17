@@ -1,9 +1,14 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isTranscriptUnchanged, runHook } from './_run.mjs';
-import { recordCompactionSample } from '../core/calibration.mjs';
+import { recordCompactionSample, recordObservedHostThreshold } from '../core/calibration.mjs';
 import { buildCompactMessage } from '../core/message-builder.mjs';
-import { loadLearnedBehavior, loadLearnedModels, resolveModelProfile } from '../core/model-profiles.mjs';
+import {
+  getSessionReportedMaxTokens,
+  loadLearnedBehavior,
+  loadLearnedModels,
+  resolveModelProfile,
+} from '../core/model-profiles.mjs';
 import { evaluateStop } from '../core/policy.mjs';
 import { cancelPendingRequests, enqueueRequest } from '../core/queue.mjs';
 import {
@@ -57,6 +62,25 @@ export function handleStop(input, { dataDir, config, nowMs = Date.now() }) {
 
   const telemetry = computeTelemetry(tail.steps, state);
   const modelName = telemetry.model || state.model || (typeof input?.modelName === 'string' ? input.modelName : '');
+  const sessionReportedMax = telemetry.reportedMaxTokens ?? getSessionReportedMaxTokens(state, modelName);
+  const sessionReportedModel =
+    telemetry.reportedMaxTokens !== null
+      ? telemetry.reportedMaxTokensModel || modelName
+      : sessionReportedMax !== null
+        ? state.reportedMaxTokensModel || modelName
+        : '';
+  if (telemetry.reportedMaxTokens !== null && modelName) {
+    try {
+      recordObservedHostThreshold(dataDir, {
+        model: modelName,
+        maxTokens: telemetry.reportedMaxTokens,
+        source: 'transcript',
+        nowMs,
+      });
+    } catch {
+      // Best-effort host limit persistence
+    }
+  }
   const nextState = {
     ...state,
     model: modelName,
@@ -68,7 +92,8 @@ export function handleStop(input, { dataDir, config, nowMs = Date.now() }) {
     hitRate: telemetry.h,
     gAvg: telemetry.gAvg,
     lastStepAt: telemetry.lastStepAt,
-    reportedMaxTokens: telemetry.reportedMaxTokens ?? state.reportedMaxTokens ?? null,
+    reportedMaxTokens: sessionReportedMax,
+    reportedMaxTokensModel: sessionReportedModel,
     fullyIdle,
   };
 
@@ -141,7 +166,7 @@ export function handleStop(input, { dataDir, config, nowMs = Date.now() }) {
     const profile = resolveModelProfile(modelName, {
       config,
       learnedModels,
-      reportedMaxTokens: telemetry.reportedMaxTokens ?? state.reportedMaxTokens ?? null,
+      reportedMaxTokens: sessionReportedMax,
     });
     const behavior = loadLearnedBehavior(dataDir, config.idleEdge?.defaultContinueProb ?? 0.5);
 

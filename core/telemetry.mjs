@@ -117,6 +117,10 @@ export function computeTelemetry(steps, prevState = null) {
     Number.isFinite(prevState?.reportedMaxTokens) && prevState.reportedMaxTokens >= 16000
       ? prevState.reportedMaxTokens
       : null;
+  let reportedMaxTokensModel =
+    reportedMaxTokens !== null && typeof prevState?.reportedMaxTokensModel === 'string'
+      ? prevState.reportedMaxTokensModel
+      : '';
 
   let lastStep = null;
   let lastCheckpoint = null;
@@ -141,6 +145,7 @@ export function computeTelemetry(steps, prevState = null) {
     if (st.t !== null && st.t > lastStepAt) lastStepAt = st.t;
     if (Number.isFinite(st.maxTokenLimit) && st.maxTokenLimit >= 16000) {
       reportedMaxTokens = st.maxTokenLimit;
+      reportedMaxTokensModel = st.model || model || reportedMaxTokensModel;
     }
 
     if (st.isUserInput) {
@@ -168,7 +173,13 @@ export function computeTelemetry(steps, prevState = null) {
 
     if (st.source === 'MODEL' && st.type === 'PLANNER_RESPONSE' && st.status === 'DONE') {
       turnInvocations++;
-      if (st.model) model = st.model;
+      if (st.model) {
+        if (reportedMaxTokens !== null && reportedMaxTokensModel && st.model !== reportedMaxTokensModel && !st.maxTokenLimit) {
+          reportedMaxTokens = null;
+          reportedMaxTokensModel = '';
+        }
+        model = st.model;
+      }
       if (st.t !== null) lastPlannerStepAt = st.t;
 
       if (st.n !== null && st.n > 0) {
@@ -214,6 +225,7 @@ export function computeTelemetry(steps, prevState = null) {
     lastStepAt: lastPlannerStepAt || lastStepAt,
     lastEventAt: lastStepAt,
     reportedMaxTokens,
+    reportedMaxTokensModel,
     lastStepType: lastStep?.type || null,
     lastStepSource: lastStep?.source || null,
     lastStepIsUserInput: Boolean(lastStep?.isUserInput),

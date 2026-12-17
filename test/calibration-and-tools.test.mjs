@@ -4,7 +4,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { recordBehaviorSample, recordCompactionSample } from '../core/calibration.mjs';
+import {
+  recordBehaviorSample,
+  recordCompactionSample,
+  recordObservedHostThreshold,
+  saveCalibrationBaseline,
+} from '../core/calibration.mjs';
 import { DEFAULT_CONFIG } from '../core/config.mjs';
 import { loadLearnedBehavior, loadLearnedModels, resolveModelProfile } from '../core/model-profiles.mjs';
 import { enqueueRequest } from '../core/queue.mjs';
@@ -49,6 +54,61 @@ describe('Phase 3: online calibration & scan-history', () => {
       const prof = resolveModelProfile('gemini-4-neon-high', { config: DEFAULT_CONFIG, learnedModels: learned });
       assert.equal(prof.hostThreshold, 512000);
       assert.ok(prof.hs > 0.95);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('persists observed host thresholds cleanly and preserves them across compaction & baseline writes', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-sc-obs-'));
+    const t0 = Date.parse('2026-12-17T01:00:00Z');
+    try {
+      const r1 = recordObservedHostThreshold(tmp, {
+        model: 'claude-opus-5-5-high',
+        maxTokens: 840000,
+        source: 'composer_dom',
+        nowMs: t0,
+      });
+      assert.equal(r1.updated, true);
+      assert.equal(r1.entry.hostObservedThreshold, 840000);
+
+      // Identical repeat within minRefreshMs avoids redundant disk write
+      const r2 = recordObservedHostThreshold(tmp, {
+        model: 'claude-opus-5-5-high',
+        maxTokens: 840000,
+        source: 'composer_dom',
+        nowMs: t0 + 5000,
+      });
+      assert.equal(r2.updated, false);
+
+      // Value change updates immediately
+      const r3 = recordObservedHostThreshold(tmp, {
+        model: 'claude-opus-5-5-high',
+        maxTokens: 920000,
+        source: 'composer_dom',
+        nowMs: t0 + 10000,
+      });
+      assert.equal(r3.updated, true);
+      assert.equal(r3.entry.hostObservedThreshold, 920000);
+
+      // Compaction sample updates hs/ratio without erasing hostObservedThreshold
+      const afterComp = recordCompactionSample(tmp, {
+        model: 'claude-opus-5-5-high',
+        preTokens: 350000,
+        postTokens: 49000,
+        checkpointHs: 0.96,
+        nowMs: t0 + 20000,
+      });
+      assert.equal(afterComp.hostObservedThreshold, 920000);
+      assert.equal(afterComp.hostThreshold, undefined);
+
+      // saveCalibrationBaseline preserves hostObservedThreshold
+      saveCalibrationBaseline(tmp, {
+        models: { 'claude-opus-5-5-high': { hs: 0.91, postCompactRatio: 0.13, updatedAt: t0 + 30000 } },
+      });
+      const learned = loadLearnedModels(tmp);
+      assert.equal(learned['claude-opus-5-5-high'].hostObservedThreshold, 920000);
+      assert.equal(learned['claude-opus-5-5-high'].hs, 0.91);
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }

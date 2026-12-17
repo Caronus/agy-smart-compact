@@ -10,7 +10,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadConfig, resolveDataDir } from '../core/config.mjs';
-import { loadLearnedBehavior, loadLearnedModels, resolveModelProfile } from '../core/model-profiles.mjs';
+import {
+  getSessionReportedMaxTokens,
+  loadLearnedBehavior,
+  loadLearnedModels,
+  resolveModelProfile,
+} from '../core/model-profiles.mjs';
 import { getQueueDirs } from '../core/queue.mjs';
 import { hashCid, listSessionStateFiles, readSessionState } from '../core/state-store.mjs';
 
@@ -65,7 +70,7 @@ export function collectStatus({
     const profile = resolveModelProfile(st.model, {
       config,
       learnedModels,
-      reportedMaxTokens: st.reportedMaxTokens ?? null,
+      reportedMaxTokens: getSessionReportedMaxTokens(st, st.model),
     });
     const ratioPct = profile.hostThreshold > 0 ? Math.round((st.contextTokens / profile.hostThreshold) * 100) : 0;
     const timerInSec =
@@ -82,6 +87,7 @@ export function collectStatus({
       model: st.model || 'unknown',
       contextTokens: st.contextTokens,
       hostThreshold: profile.hostThreshold,
+      hostThresholdSource: profile.hostThresholdSource,
       ratioPct,
       hitRate: st.hitRate,
       phase: st.phase,

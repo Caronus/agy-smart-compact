@@ -1,7 +1,10 @@
 import path from 'node:path';
 import {
+  clampThreshold,
   loadLearnedBehavior,
   loadLearnedModels,
+  MAX_THRESHOLD_TOKENS,
+  MIN_THRESHOLD_TOKENS,
 } from './model-profiles.mjs';
 import { atomicWriteJson } from './state-store.mjs';
 
@@ -105,13 +108,85 @@ export function recordBehaviorSample(
 }
 
 /**
+ * Persist a directly observed host context threshold (from transcript metadata or live host UI)
+ * into PLUGIN_DATA/learned/models.json under `hostObservedThreshold`.
+ * Strictly distinct from legacy drop-inferred `hostThreshold` (which stays stripped).
+ */
+export function recordObservedHostThreshold(
+  dataDir,
+  {
+    model,
+    maxTokens,
+    source = 'host',
+    nowMs = Date.now(),
+    minRefreshMs = 3600000,
+  } = {}
+) {
+  const key = typeof model === 'string' ? model.trim() : '';
+  const num = Number(maxTokens);
+  if (
+    !dataDir ||
+    !key ||
+    !Number.isFinite(num) ||
+    num < MIN_THRESHOLD_TOKENS ||
+    num > MAX_THRESHOLD_TOKENS
+  ) {
+    return null;
+  }
+
+  const clamped = clampThreshold(num);
+  const safeSource = typeof source === 'string' && source.trim() ? source.trim() : 'host';
+  const models = loadLearnedModels(dataDir);
+  const existing = models[key] || {};
+
+  if (
+    existing.hostObservedThreshold === clamped &&
+    existing.hostObservedSource === safeSource &&
+    Number.isFinite(existing.hostObservedAt) &&
+    nowMs - existing.hostObservedAt < minRefreshMs
+  ) {
+    return { updated: false, entry: existing };
+  }
+
+  const entry = { ...existing };
+  delete entry.hostThreshold;
+  delete entry.samples;
+  entry.hostObservedThreshold = clamped;
+  entry.hostObservedSource = safeSource;
+  entry.hostObservedAt = nowMs;
+  entry.updatedAt = nowMs;
+  models[key] = entry;
+  atomicWriteJson(getLearnedPaths(dataDir).modelsPath, models);
+  return { updated: true, entry };
+}
+
+/**
  * Write bootstrapped calibration baseline (used by scripts/scan-history.mjs).
+ * Preserves any previously observed host thresholds (`hostObservedThreshold`).
  */
 export function saveCalibrationBaseline(dataDir, { models = null, behavior = null } = {}) {
   if (!dataDir) throw new Error('dataDir is required');
   const paths = getLearnedPaths(dataDir);
   if (models && typeof models === 'object') {
-    atomicWriteJson(paths.modelsPath, models);
+    const existing = loadLearnedModels(dataDir);
+    const merged = {};
+    for (const [k, v] of Object.entries(existing)) {
+      if (Number.isFinite(v?.hostObservedThreshold)) {
+        merged[k] = {
+          hostObservedThreshold: v.hostObservedThreshold,
+          hostObservedSource: v.hostObservedSource || 'host',
+          hostObservedAt: v.hostObservedAt || Date.now(),
+          updatedAt: v.updatedAt || Date.now(),
+        };
+      }
+    }
+    for (const [k, v] of Object.entries(models)) {
+      merged[k] = {
+        ...(merged[k] || {}),
+        ...v,
+      };
+    }
+    atomicWriteJson(paths.modelsPath, merged);
   }
   if (behavior && typeof behavior === 'object') {
     atomicWriteJson(paths.behaviorPath, behavior);

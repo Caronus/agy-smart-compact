@@ -70,11 +70,20 @@ describe('policy state machine', () => {
     // Gemini TTL 900s -> 780s (13 min)
     assert.equal(idle82.fireAt, baseNow - 2000 + 780 * 1000);
 
-    // Claude TTL 300s -> 240s (4 min)
+    // Claude 5.5 (H = 840k -> 80% = 672k, TTL 300s -> 240s = 4 min)
+    const claudeBelow80 = evaluateStop({
+      config: DEFAULT_CONFIG,
+      profile: defaultClaudeProfile,
+      telemetry: { n: 380000, h: 0.95, lastStepAt: baseNow - 1000 },
+      hookInput: { terminationReason: 'NO_TOOL_CALL', fullyIdle: true },
+      nowMs: baseNow,
+    });
+    assert.equal(claudeBelow80.trigger, null);
+
     const claudeIdle = evaluateStop({
       config: DEFAULT_CONFIG,
-      profile: defaultClaudeProfile, // H = 200k -> 80% = 160k
-      telemetry: { n: 165000, h: 0.95, lastStepAt: baseNow - 1000 },
+      profile: defaultClaudeProfile, // H = 840k -> 80% = 672k
+      telemetry: { n: 680000, h: 0.95, lastStepAt: baseNow - 1000 },
       hookInput: { terminationReason: 'NO_TOOL_CALL', fullyIdle: true },
       nowMs: baseNow,
     });

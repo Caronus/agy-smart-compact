@@ -5,6 +5,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
+import { loadLearnedModels } from '../core/model-profiles.mjs';
 import { enqueueRequest, listPendingRequests } from '../core/queue.mjs';
 import { readSessionState, writeSessionState } from '../core/state-store.mjs';
 import {
@@ -12,6 +13,9 @@ import {
   COMPOSER_BRIDGE_BINDING,
   ComposerUiManager,
   handleComposerBridgeMessage,
+  isConsistentObservedHostContext,
+  parseCompactTokenCount,
+  parseContextCapacityText,
 } from '../sidecars/actuator/composer-ui.mjs';
 
 const TEST_CID = '11111111-2222-3333-4444-555555555555';
@@ -365,6 +369,129 @@ describe('composer-ui widget & bridge', () => {
       assert.ok(logFiles.length >= 1);
       const logContent = fs.readFileSync(path.join(logsDir, logFiles[0]), 'utf8');
       assert.equal(logContent.includes(TEST_CID), false);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('parses host DOM context capacity text and inherits verified per-model thresholds without cross-tab pollution', async () => {
+    assert.equal(parseCompactTokenCount('840K'), 840000);
+    assert.equal(parseCompactTokenCount('380.6K'), 380600);
+    assert.equal(parseCompactTokenCount('1.05M'), 1050000);
+    assert.equal(parseCompactTokenCount('1,048,576'), 1048576);
+    assert.equal(parseCompactTokenCount('bad'), null);
+
+    assert.deepEqual(
+      parseContextCapacityText('Ctx 45% (380.6K / 840K) · 32 轮 · 已压缩 7 次 · v1.0.34'),
+      { usedTokens: 380600, maxTokens: 840000 }
+    );
+    assert.deepEqual(parseContextCapacityText('Context: 120,000 / 1,000,000'), {
+      usedTokens: 120000,
+      maxTokens: 1000000,
+    });
+    assert.equal(parseContextCapacityText('2026/12 · 1/2'), null);
+
+    assert.equal(
+      isConsistentObservedHostContext(
+        { usedTokens: 380600, maxTokens: 840000 },
+        { model: 'claude-opus-5-5-high', contextTokens: 381000 }
+      ),
+      true
+    );
+    assert.equal(
+      isConsistentObservedHostContext(
+        { usedTokens: 90000, maxTokens: 512000 },
+        { model: 'claude-opus-5-5-high', contextTokens: 381000 }
+      ),
+      false
+    );
+
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-sc-ui-host-'));
+    const brainDir = path.join(tmp, 'brain');
+    const dataDir = path.join(tmp, 'data');
+    fs.mkdirSync(dataDir, { recursive: true });
+    const nowMs = Date.parse('2026-12-17T01:30:00Z');
+    const cid2 = '22222222-3333-4444-5555-666666666666';
+    try {
+      const trPath = path.join(brainDir, TEST_CID, '.system_generated', 'logs', 'transcript.jsonl');
+      fs.mkdirSync(path.dirname(trPath), { recursive: true });
+      fs.writeFileSync(
+        trPath,
+        JSON.stringify({
+          step_index: 1,
+          source: 'MODEL',
+          type: 'PLANNER_RESPONSE',
+          status: 'DONE',
+          created_at: new Date(nowMs - 5000).toISOString(),
+          model: 'claude-opus-5-5-high',
+          input_tokens: 1000,
+          cache_read_tokens: 380000,
+        }) + '\n',
+        'utf8'
+      );
+
+      // 1. Stale cross-tab DOM reading (90k/512k vs 381k) is rejected
+      const staleRes = await handleComposerBridgeMessage(
+        {
+          type: 'get-state',
+          cid: TEST_CID,
+          observedHostContext: { usedTokens: 90000, maxTokens: 512000, source: 'composer_dom' },
+        },
+        { dataDir, env: { ANTIGRAVITY_BRAIN_DIR: brainDir }, nowMs }
+      );
+      assert.equal(staleRes.hostThreshold, 840000);
+      assert.equal(staleRes.hostThresholdSource, 'builtin_model');
+      assert.equal(loadLearnedModels(dataDir)['claude-opus-5-5-high'], undefined);
+
+      // 2. Consistent host DOM reading (380.6K / 900K) updates session + per-model cache
+      const liveRes = await handleComposerBridgeMessage(
+        {
+          type: 'get-state',
+          cid: TEST_CID,
+          observedHostContext: { usedTokens: 380600, maxTokens: 900000, source: 'composer_dom' },
+        },
+        { dataDir, env: { ANTIGRAVITY_BRAIN_DIR: brainDir }, nowMs }
+      );
+      assert.equal(liveRes.hostThreshold, 900000);
+      assert.equal(liveRes.hostThresholdSource, 'host_session');
+      assert.equal(liveRes.pct, 42);
+      assert.equal(readSessionState(dataDir, TEST_CID).reportedMaxTokensModel, 'claude-opus-5-5-high');
+      assert.equal(loadLearnedModels(dataDir)['claude-opus-5-5-high'].hostObservedThreshold, 900000);
+
+      // 3. Another conversation on the same model inherits 900K automatically without DOM observation
+      writeSessionState(dataDir, cid2, {
+        model: 'claude-opus-5-5-high',
+        contextTokens: 180000,
+        phase: 'IDLE',
+      });
+      const inheritedRes = await handleComposerBridgeMessage(
+        { type: 'get-state', cid: cid2 },
+        { dataDir, env: { ANTIGRAVITY_BRAIN_DIR: brainDir }, nowMs }
+      );
+      assert.equal(inheritedRes.hostThreshold, 900000);
+      assert.equal(inheritedRes.hostThresholdSource, 'host_observed');
+
+      // 4. Switching model inside TEST_CID to gemini-4-neon-high clears stale Claude 900K
+      fs.appendFileSync(
+        trPath,
+        JSON.stringify({
+          step_index: 2,
+          source: 'MODEL',
+          type: 'PLANNER_RESPONSE',
+          status: 'DONE',
+          created_at: new Date(nowMs + 1000).toISOString(),
+          model: 'gemini-4-neon-high',
+          input_tokens: 1000,
+          cache_read_tokens: 200000,
+        }) + '\n',
+        'utf8'
+      );
+      const switchedRes = await handleComposerBridgeMessage(
+        { type: 'get-state', cid: TEST_CID },
+        { dataDir, env: { ANTIGRAVITY_BRAIN_DIR: brainDir }, nowMs: nowMs + 2000 }
+      );
+      assert.equal(switchedRes.hostThreshold, 512000);
+      assert.equal(switchedRes.hostThresholdSource, 'builtin_model');
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }

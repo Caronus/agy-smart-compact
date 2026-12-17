@@ -1,9 +1,9 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isTranscriptUnchanged, runHook } from './_run.mjs';
-import { recordBehaviorSample, recordCompactionSample } from '../core/calibration.mjs';
+import { recordBehaviorSample, recordCompactionSample, recordObservedHostThreshold } from '../core/calibration.mjs';
 import { buildCompactMessage, buildFallbackMessage } from '../core/message-builder.mjs';
-import { loadLearnedModels, resolveModelProfile } from '../core/model-profiles.mjs';
+import { getSessionReportedMaxTokens, loadLearnedModels, resolveModelProfile } from '../core/model-profiles.mjs';
 import { evaluatePreInvocation } from '../core/policy.mjs';
 import { cancelPendingRequests, enqueueRequest } from '../core/queue.mjs';
 import {
@@ -33,9 +33,29 @@ export function handlePreInvocation(input, { dataDir, config, nowMs = Date.now()
     const tailOff = readTranscriptTail(transcriptPath);
     if (!tailOff.exists) return {};
     const telOff = computeTelemetry(tailOff.steps, state);
+    const modelOff = telOff.model || state.model || (typeof input?.modelName === 'string' ? input.modelName : '');
+    const reportedOff = telOff.reportedMaxTokens ?? getSessionReportedMaxTokens(state, modelOff);
+    const reportedOffModel =
+      telOff.reportedMaxTokens !== null
+        ? telOff.reportedMaxTokensModel || modelOff
+        : reportedOff !== null
+          ? state.reportedMaxTokensModel || modelOff
+          : '';
+    if (telOff.reportedMaxTokens !== null && modelOff) {
+      try {
+        recordObservedHostThreshold(dataDir, {
+          model: modelOff,
+          maxTokens: telOff.reportedMaxTokens,
+          source: 'transcript',
+          nowMs,
+        });
+      } catch {
+        // Best-effort host limit persistence
+      }
+    }
     const nextOff = {
       ...state,
-      model: telOff.model || state.model || (typeof input?.modelName === 'string' ? input.modelName : ''),
+      model: modelOff,
       lastStepIdx: telOff.lastStepIdx,
       lastOffset: tailOff.nextOffset,
       lastTranscriptSize: tailOff.size,
@@ -44,7 +64,8 @@ export function handlePreInvocation(input, { dataDir, config, nowMs = Date.now()
       hitRate: telOff.h,
       gAvg: telOff.gAvg,
       lastStepAt: telOff.lastStepAt,
-      reportedMaxTokens: telOff.reportedMaxTokens ?? state.reportedMaxTokens ?? null,
+      reportedMaxTokens: reportedOff,
+      reportedMaxTokensModel: reportedOffModel,
     };
     if (telOff.compactionDetected) {
       nextOff.lastCompactionAt = telOff.lastCheckpointAt || telOff.lastEventAt || nowMs;
@@ -90,12 +111,31 @@ export function handlePreInvocation(input, { dataDir, config, nowMs = Date.now()
   }
 
   const telemetry = computeTelemetry(tail.steps, state);
-  const modelName = telemetry.model || (typeof input?.modelName === 'string' ? input.modelName : '');
+  const modelName = telemetry.model || state.model || (typeof input?.modelName === 'string' ? input.modelName : '');
+  const sessionReportedMax = telemetry.reportedMaxTokens ?? getSessionReportedMaxTokens(state, modelName);
+  const sessionReportedModel =
+    telemetry.reportedMaxTokens !== null
+      ? telemetry.reportedMaxTokensModel || modelName
+      : sessionReportedMax !== null
+        ? state.reportedMaxTokensModel || modelName
+        : '';
+  if (telemetry.reportedMaxTokens !== null && modelName) {
+    try {
+      recordObservedHostThreshold(dataDir, {
+        model: modelName,
+        maxTokens: telemetry.reportedMaxTokens,
+        source: 'transcript',
+        nowMs,
+      });
+    } catch {
+      // Best-effort host limit persistence
+    }
+  }
   const learnedModels = loadLearnedModels(dataDir);
   const profile = resolveModelProfile(modelName, {
     config,
     learnedModels,
-    reportedMaxTokens: telemetry.reportedMaxTokens,
+    reportedMaxTokens: sessionReportedMax,
   });
 
   // Sync compaction detection if a checkpoint occurred before this invocation
@@ -179,7 +219,8 @@ export function handlePreInvocation(input, { dataDir, config, nowMs = Date.now()
     hitRate: telemetry.h,
     gAvg: telemetry.gAvg,
     lastStepAt: telemetry.lastStepAt,
-    reportedMaxTokens: telemetry.reportedMaxTokens ?? state.reportedMaxTokens ?? null,
+    reportedMaxTokens: sessionReportedMax,
+    reportedMaxTokensModel: sessionReportedModel,
   };
 
   let hookOutput = {};

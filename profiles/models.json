@@ -89,27 +89,59 @@
       "postCompactRatio": 0.10,
       "hs": 0.94
     },
+    "claude-opus-5-5-xhigh": {
+      "family": "claude",
+      "contextWindow": 1000000,
+      "hostThreshold": 840000,
+      "postCompactRatio": 0.14,
+      "hs": 0.85
+    },
     "claude-opus-5-5-high": {
       "family": "claude",
-      "hostThreshold": 272000,
+      "contextWindow": 1000000,
+      "hostThreshold": 840000,
       "postCompactRatio": 0.14,
       "hs": 0.85
     },
     "claude-opus-5-5-medium": {
       "family": "claude",
-      "hostThreshold": 272000,
+      "contextWindow": 1000000,
+      "hostThreshold": 840000,
+      "postCompactRatio": 0.14,
+      "hs": 0.85
+    },
+    "claude-opus-5-5-low": {
+      "family": "claude",
+      "contextWindow": 1000000,
+      "hostThreshold": 840000,
+      "postCompactRatio": 0.14,
+      "hs": 0.85
+    },
+    "claude-sonnet-5-5-xhigh": {
+      "family": "claude",
+      "contextWindow": 1000000,
+      "hostThreshold": 840000,
       "postCompactRatio": 0.14,
       "hs": 0.85
     },
     "claude-sonnet-5-5-high": {
       "family": "claude",
-      "hostThreshold": 200000,
+      "contextWindow": 1000000,
+      "hostThreshold": 840000,
       "postCompactRatio": 0.14,
       "hs": 0.85
     },
     "claude-sonnet-5-5-medium": {
       "family": "claude",
-      "hostThreshold": 200000,
+      "contextWindow": 1000000,
+      "hostThreshold": 840000,
+      "postCompactRatio": 0.14,
+      "hs": 0.85
+    },
+    "claude-sonnet-5-5-low": {
+      "family": "claude",
+      "contextWindow": 1000000,
+      "hostThreshold": 840000,
       "postCompactRatio": 0.14,
       "hs": 0.85
     }

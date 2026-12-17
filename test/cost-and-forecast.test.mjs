@@ -9,7 +9,12 @@ import {
   computeIdleEdgeExpectedValue,
   estimatePostCompactTokens,
 } from '../core/cost-model.mjs';
-import { clampThreshold, detectModelFamily, resolveModelProfile } from '../core/model-profiles.mjs';
+import {
+  clampThreshold,
+  detectModelFamily,
+  getSessionReportedMaxTokens,
+  resolveModelProfile,
+} from '../core/model-profiles.mjs';
 import { forecastRemainingCalls, updateInvocationsEma } from '../core/task-forecast.mjs';
 
 describe('cost-model', () => {
@@ -160,10 +165,67 @@ describe('model-profiles & config', () => {
       reportedMaxTokens: 400000,
     });
     assert.equal(withUserOverride.hostThreshold, 350000);
+    assert.equal(withUserOverride.hostThresholdSource, 'user_absolute');
 
-    const cla = resolveModelProfile('claude-sonnet-5-5-high', { config: DEFAULT_CONFIG });
-    assert.equal(cla.ttlSec, 300);
-    assert.equal(cla.hostThreshold, 200000);
+    // Observed host threshold in learnedModels (never drop-inferred) overrides builtin spec,
+    // while live session reportedMaxTokens overrides hostObservedThreshold.
+    const withObserved = resolveModelProfile('claude-opus-5-5-high', {
+      config: DEFAULT_CONFIG,
+      learnedModels: {
+        'claude-opus-5-5-high': { hostThreshold: 200000, hostObservedThreshold: 900000, hostObservedSource: 'composer_dom' },
+      },
+    });
+    assert.equal(withObserved.hostThreshold, 900000);
+    assert.equal(withObserved.hostThresholdSource, 'host_observed');
+
+    const withLiveOverObserved = resolveModelProfile('claude-opus-5-5-high', {
+      config: DEFAULT_CONFIG,
+      learnedModels: { 'claude-opus-5-5-high': { hostObservedThreshold: 900000 } },
+      reportedMaxTokens: 840000,
+    });
+    assert.equal(withLiveOverObserved.hostThreshold, 840000);
+    assert.equal(withLiveOverObserved.hostThresholdSource, 'host_session');
+
+    // Builtin Claude 5.5 and 1M-generation patterns default to 840k; legacy Claude 4.5 stays 200k
+    const claOpus = resolveModelProfile('claude-opus-5-5-high', { config: DEFAULT_CONFIG });
+    assert.equal(claOpus.ttlSec, 300);
+    assert.equal(claOpus.hostThreshold, 840000);
+    assert.equal(claOpus.hostThresholdSource, 'builtin_model');
+
+    const claOpusLow = resolveModelProfile('claude-opus-5-5-low', { config: DEFAULT_CONFIG });
+    assert.equal(claOpusLow.hostThreshold, 840000);
+
+    const claSonnet = resolveModelProfile('claude-sonnet-5-5-high', { config: DEFAULT_CONFIG });
+    assert.equal(claSonnet.ttlSec, 300);
+    assert.equal(claSonnet.hostThreshold, 840000);
+
+    const claPattern = resolveModelProfile('claude-opus-4-6-thinking', { config: DEFAULT_CONFIG });
+    assert.equal(claPattern.hostThreshold, 840000);
+    assert.equal(claPattern.hostThresholdSource, 'model_pattern');
+
+    const claExplicit1m = resolveModelProfile('claude-opus-5-5-1m', { config: DEFAULT_CONFIG });
+    assert.equal(claExplicit1m.hostThreshold, 1000000);
+    assert.equal(claExplicit1m.hostThresholdSource, 'model_pattern');
+
+    const claLegacy = resolveModelProfile('claude-sonnet-4-5-high', { config: DEFAULT_CONFIG });
+    assert.equal(claLegacy.hostThreshold, 200000);
+    assert.equal(claLegacy.hostThresholdSource, 'family_default');
+
+    // Model-bound session reportedMaxTokens prevents leakage when switching models in one conversation
+    assert.equal(
+      getSessionReportedMaxTokens(
+        { reportedMaxTokens: 512000, reportedMaxTokensModel: 'gemini-4-neon-high' },
+        'gemini-4-neon-high'
+      ),
+      512000
+    );
+    assert.equal(
+      getSessionReportedMaxTokens(
+        { reportedMaxTokens: 512000, reportedMaxTokensModel: 'gemini-4-neon-high' },
+        'claude-opus-5-5-high'
+      ),
+      null
+    );
   });
 
   it('merges config.json and env overrides with Plan A defaults (idleEdge=false)', () => {
