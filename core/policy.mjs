@@ -217,9 +217,10 @@ export function evaluateStop({
   if (telemetry?.compactionDetected || telemetry?.compactedSinceLastPlanner) {
     return { trigger: null, action: 'allow', reason: 'compaction_just_occurred', metrics: null };
   }
-  if (telemetry?.hasActiveAsyncWork) {
-    return { trigger: null, action: 'allow', reason: 'active_async_work_guard', metrics: null };
-  }
+  // Note: Stop hook's `fullyIdle === true` (already verified above) is the host runtime's
+  // authoritative signal that all background tasks and subagents have finished, so we do NOT
+  // block Stop on transcript-only async heuristics (which can retain cancelled timers or
+  // completed workflows). PreInvocation mid_task still enforces `telemetry.hasActiveAsyncWork`.
 
   const n = Number(telemetry?.n) || 0;
   const h = Number(telemetry?.h) || 0;

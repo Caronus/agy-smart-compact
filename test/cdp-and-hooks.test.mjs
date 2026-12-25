@@ -6,7 +6,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
-import { dispatchCompact, discoverCdpPort, listAppPages, pickAppPage } from '../core/cdp-client.mjs';
+import { dispatchCompact, discoverCdpPort, listAppPages, loadSelectors, pickAppPage } from '../core/cdp-client.mjs';
 
 /**
  * Minimal RFC 6455 WebSocket server (zero dependencies) for testing CDP client integration.
@@ -236,6 +236,15 @@ describe('cdp-client fake WebSocket integration', () => {
     );
     const picked = pickAppPage(targets, { targetCid: '11111111-2222-3333-4444-555555555555' });
     assert.equal(picked.id, 'http-chat');
+  });
+
+  it('uses locale-agnostic composer input and send selectors (supports zh-CN and other localized Antigravity UIs)', () => {
+    const sel = loadSelectors();
+    assert.equal(sel.inputSelector.includes('aria-label='), false);
+    assert.ok(sel.inputSelector.includes('role="combobox"'));
+    assert.ok(sel.inputSelector.includes('contenteditable="true"'));
+    assert.ok(sel.inputSelector.includes('data-lexical-editor'));
+    assert.ok(sel.sendButtonSelector.includes('data-tooltip-id="input-send-button-send-tooltip"'));
   });
 
   it('dispatches /compact <tail> via 2-step Lexical chip sequence, switches via sidebar and returns', async () => {

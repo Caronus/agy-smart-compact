@@ -3,13 +3,28 @@
  */
 
 const BG_TASK_START_RE = /Tool is running as a background task with task id:\s*([^\s"'`]+)/i;
-const SUBAGENT_CREATED_RE = /Created the following subagent:/i;
+const SUBAGENT_CREATED_RE =
+  /^\s*(?:(?:Created|Completed)\s+At:[^\n]*\n)*\s*Created the following subagent:/i;
 const SUBAGENT_CID_RE = /\b([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\b/i;
 const MSG_SENDER_RE = /\[Message\][^\n]*?\bsender=([^\s\]]+)/i;
 const RESTART_NOTICE_RE = /\[Notice\]\s+All your subagents and background tasks have been stopped/i;
 const STOP_HOOK_BLOCKED_RE = /Stop hook blocked termination:/i;
-const KILLED_SUBAGENTS_RE = /Successfully killed\s+\d+\s+subagent/i;
-const UNKNOWN_ASYNC_TOOLS = new Set(['run_workflow', 'swarm']);
+const KILLED_SUBAGENTS_RE = /Successfully killed\s+(\d+)\s+subagent/i;
+const UNKNOWN_ASYNC_TOOLS = new Set(['swarm']);
+
+function stripQuotes(val) {
+  if (typeof val !== 'string') return '';
+  const t = val.trim();
+  if (t.startsWith('"') && t.endsWith('"') && t.length >= 2) {
+    try {
+      const parsed = JSON.parse(t);
+      if (typeof parsed === 'string') return parsed.trim();
+    } catch {
+      return t.slice(1, -1).trim();
+    }
+  }
+  return t;
+}
 
 /**
  * S9 rule set: maintain open background task-id set & open subagent cid set.
@@ -36,6 +51,14 @@ export function detectActiveAsyncWork(steps) {
     const st = steps[idx];
     const txt = st.contentText || '';
 
+    if (st.isCheckpoint) {
+      openTasks.clear();
+      openSubagents.clear();
+      unparseableRunning = false;
+      unknownAsyncInCurrentTurn = false;
+      continue;
+    }
+
     if (st.source === 'SYSTEM' && st.type === 'SYSTEM_MESSAGE') {
       if (RESTART_NOTICE_RE.test(txt)) {
         openTasks.clear();
@@ -49,7 +72,7 @@ export function detectActiveAsyncWork(steps) {
       }
       const m = MSG_SENDER_RE.exec(txt);
       if (m) {
-        const sender = m[1];
+        const sender = stripQuotes(m[1]);
         openTasks.delete(sender);
         openSubagents.delete(sender);
       }
@@ -62,7 +85,8 @@ export function detectActiveAsyncWork(steps) {
           unknownAsyncInCurrentTurn = true;
         }
         if (tc.name === 'send_message' && tc.recipient) {
-          openSubagents.add(tc.recipient);
+          const recipient = stripQuotes(tc.recipient);
+          if (recipient) openSubagents.add(recipient);
         }
       }
       continue;
@@ -83,8 +107,11 @@ export function detectActiveAsyncWork(steps) {
         } else {
           unparseableRunning = true;
         }
-      } else if (st.status === 'DONE' && KILLED_SUBAGENTS_RE.test(txt) && openSubagents.size === 1) {
-        openSubagents.clear();
+      } else if (st.status === 'DONE') {
+        const km = KILLED_SUBAGENTS_RE.exec(txt);
+        if (km && Number(km[1]) >= openSubagents.size) {
+          openSubagents.clear();
+        }
       }
     }
   }

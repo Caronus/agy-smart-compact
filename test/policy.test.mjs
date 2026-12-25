@@ -143,7 +143,9 @@ describe('policy state machine', () => {
     });
     assert.equal(guard89.trigger, 'post_turn_immediate');
 
-    // Per-session mute and active async work guards
+    // Per-session mute and host fullyIdle authority:
+    // - fullyIdle=false blocks with not_idle_turn_end
+    // - fullyIdle=true trusts host runtime even if transcript heuristics report stale hasActiveAsyncWork
     const muted = evaluateStop({
       config: DEFAULT_CONFIG,
       profile: defaultGeminiProfile,
@@ -154,14 +156,24 @@ describe('policy state machine', () => {
     });
     assert.equal(muted.reason, 'session_auto_muted');
 
-    const asyncActive = evaluateStop({
+    const notFullyIdle = evaluateStop({
+      config: DEFAULT_CONFIG,
+      profile: defaultGeminiProfile,
+      telemetry: { n: 460000, h: 0.98, lastStepAt: baseNow - 1000, hasActiveAsyncWork: true },
+      hookInput: { terminationReason: 'NO_TOOL_CALL', fullyIdle: false },
+      nowMs: baseNow,
+    });
+    assert.equal(notFullyIdle.reason, 'not_idle_turn_end');
+
+    const hostIdleOverridesStaleHeuristic = evaluateStop({
       config: DEFAULT_CONFIG,
       profile: defaultGeminiProfile,
       telemetry: { n: 460000, h: 0.98, lastStepAt: baseNow - 1000, hasActiveAsyncWork: true },
       hookInput: { terminationReason: 'NO_TOOL_CALL', fullyIdle: true },
       nowMs: baseNow,
     });
-    assert.equal(asyncActive.reason, 'active_async_work_guard');
+    assert.equal(hostIdleOverridesStaleHeuristic.trigger, 'post_turn_immediate');
+    assert.equal(hostIdleOverridesStaleHeuristic.action, 'schedule_timer');
   });
 
   it('triggers opt-in pre_turn when N >= 0.50H and B > 0', () => {

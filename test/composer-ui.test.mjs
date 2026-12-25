@@ -26,6 +26,8 @@ describe('composer-ui widget & bridge', () => {
     assert.ok(src.includes(COMPOSER_BRIDGE_BINDING));
     assert.ok(src.includes('test-v1'));
     assert.ok(src.includes('model-selector-trigger'));
+    assert.equal(src.includes('aria-label=\\"Message input\\"'), false);
+    assert.ok(src.includes('input_not_unique'));
     // Must parse as valid JavaScript
     assert.doesNotThrow(() => new Function(src));
   });
@@ -326,6 +328,34 @@ describe('composer-ui widget & bridge', () => {
       assert.equal(busyRes.ok, false);
       assert.equal(busyRes.reason, 'conversation_not_idle:RUN_STATE_RUNNING');
 
+      // Armed auto timer must be preserved when manual compact-now fails, and disarmed only on success
+      enqueueRequest(tmp, {
+        id: 'req_preserve_timer',
+        cid: TEST_CID,
+        kind: 'post_turn_idle',
+        fireAt: Date.now() + 180000,
+      });
+      writeSessionState(tmp, TEST_CID, {
+        ...readSessionState(tmp, TEST_CID),
+        phase: 'TIMER',
+        timerReqId: 'req_preserve_timer',
+        timerFireAt: Date.now() + 180000,
+        timerKind: 'post_turn_idle',
+      });
+      const failRes = await handleComposerBridgeMessage(
+        { type: 'compact-now', cid: TEST_CID },
+        {
+          dataDir: tmp,
+          env: {},
+          getRunStateImpl: async () => 'RUN_STATE_IDLE',
+          dispatchImpl: async () => ({ ok: false, reason: 'input_not_unique:0' }),
+        }
+      );
+      assert.equal(failRes.ok, false);
+      assert.equal(failRes.reason, 'input_not_unique:0');
+      assert.equal(listPendingRequests(tmp, TEST_CID).length, 1);
+      assert.equal(readSessionState(tmp, TEST_CID).phase, 'TIMER');
+
       let dispatched = null;
       const okRes = await handleComposerBridgeMessage(
         { type: 'compact-now', cid: TEST_CID },
@@ -341,6 +371,8 @@ describe('composer-ui widget & bridge', () => {
       );
       assert.equal(okRes.ok, true);
       assert.equal(okRes.reason, 'dispatched');
+      assert.equal(listPendingRequests(tmp, TEST_CID).length, 0);
+      assert.equal(readSessionState(tmp, TEST_CID).phase, 'IDLE');
       assert.equal(dispatched.targetCid, TEST_CID);
       assert.equal(dispatched.slashCmd, '/compact');
       assert.equal(dispatched.tailText, '');

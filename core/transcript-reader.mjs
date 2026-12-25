@@ -71,6 +71,21 @@ function extractUserMediaPaths(step, contentText) {
   return out;
 }
 
+function unquoteToolArg(raw) {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith('"') && trimmed.endsWith('"') && trimmed.length >= 2) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (typeof parsed === 'string') return parsed.trim() || null;
+    } catch {
+      return trimmed.slice(1, -1).trim() || null;
+    }
+  }
+  return trimmed;
+}
+
 export function normalizeStep(step) {
   const source = typeof step?.source === 'string' ? step.source : '';
   const type = typeof step?.type === 'string' ? step.type : '';
@@ -98,12 +113,13 @@ export function normalizeStep(step) {
   const toolArgs = Array.isArray(step?.tool_calls)
     ? step.tool_calls.map((tc) => ({
         name: typeof tc?.name === 'string' ? tc.name : '',
-        recipient:
+        recipient: unquoteToolArg(
           typeof tc?.args?.Recipient === 'string'
             ? tc.args.Recipient
             : typeof tc?.arguments?.Recipient === 'string'
               ? tc.arguments.Recipient
-              : null,
+              : null
+        ),
       }))
     : [];
 

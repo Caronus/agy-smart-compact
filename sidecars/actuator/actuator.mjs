@@ -247,7 +247,7 @@ async function recheckNonPausingRequest(req, state, { readTailImpl, getRunStateI
       ) {
         return { ok: false, reason: 'already_compacted' };
       }
-      if (tel.hasActiveAsyncWork) {
+      if (!state.fullyIdle && tel.hasActiveAsyncWork) {
         return { ok: false, reason: 'active_async_work' };
       }
     }

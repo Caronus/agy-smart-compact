@@ -120,6 +120,89 @@ describe('telemetry & S9 async task rules', () => {
     assert.equal(detectActiveAsyncWork(restartReset).hasActiveAsyncWork, false);
   });
 
+  it('avoids false positives from quoted send_message recipients, completed run_workflow, read_file contents, and pre-checkpoint cancelled timers', () => {
+    // 1. JSON-quoted Recipient from Antigravity transcript.jsonl must match unquoted sender in SYSTEM_MESSAGE
+    const quotedSend = [
+      normalizeStep({
+        step_index: 10,
+        source: 'MODEL',
+        type: 'PLANNER_RESPONSE',
+        status: 'DONE',
+        tool_calls: [{ name: 'send_message', args: { Recipient: '"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"', Message: '"hi"' } }],
+      }),
+      normalizeStep({
+        step_index: 11,
+        source: 'SYSTEM',
+        type: 'SYSTEM_MESSAGE',
+        status: 'DONE',
+        content: '[Message] sender=aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee content=done',
+      }),
+    ];
+    assert.equal(quotedSend[0].toolArgs[0].recipient, 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee');
+    assert.equal(detectActiveAsyncWork(quotedSend).hasActiveAsyncWork, false);
+
+    // 2. Completed run_workflow tracked via background task id clears cleanly once finished
+    const workflowDone = [
+      normalizeStep({ step_index: 20, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE', content: 'run workflow' }),
+      normalizeStep({
+        step_index: 21,
+        source: 'MODEL',
+        type: 'PLANNER_RESPONSE',
+        status: 'DONE',
+        tool_calls: [{ name: 'run_workflow', args: {} }],
+      }),
+      normalizeStep({
+        step_index: 22,
+        source: 'MODEL',
+        type: 'GENERIC',
+        status: 'RUNNING',
+        content: 'Created At: 2026-12-25T12:36:21+08:00\nTool is running as a background task with task id: cid-1/task-22\n',
+      }),
+      normalizeStep({
+        step_index: 23,
+        source: 'SYSTEM',
+        type: 'SYSTEM_MESSAGE',
+        status: 'DONE',
+        content: '[Message] sender=cid-1/task-22 content=workflow finished',
+      }),
+    ];
+    assert.equal(detectActiveAsyncWork(workflowDone).hasActiveAsyncWork, false);
+
+    // 3. read_file output containing the literal string 'Created the following subagent:' must NOT trigger unparseableRunning
+    const readFileSteps = [
+      normalizeStep({
+        step_index: 30,
+        source: 'MODEL',
+        type: 'GENERIC',
+        status: 'DONE',
+        content:
+          'Created At: 2026-12-25T13:57:01+08:00\nCompleted At: 2026-12-25T13:57:13+08:00\nShowing lines 1-20 of 20\nconst RE = /Created the following subagent:/i;\n',
+      }),
+    ];
+    assert.equal(detectActiveAsyncWork(readFileSteps).hasActiveAsyncWork, false);
+    assert.equal(detectActiveAsyncWork(readFileSteps).unparseableRunning, false);
+
+    // 4. CHECKPOINT resets stale pre-compaction tasks (e.g. early-cancelled schedule timers)
+    const cpReset = [
+      normalizeStep({
+        step_index: 40,
+        source: 'MODEL',
+        type: 'GENERIC',
+        status: 'RUNNING',
+        content: 'Created At: 2026-12-24T13:55:47+08:00\nTool is running as a background task with task id: cid-1/task-40\nTask Description: Timer: 3m',
+      }),
+      normalizeStep({
+        step_index: 41,
+        source: 'SYSTEM',
+        type: 'CHECKPOINT',
+        status: 'DONE',
+        input_tokens: 10000,
+        cache_read_tokens: 400000,
+      }),
+    ];
+    assert.equal(detectActiveAsyncWork(cpReset).hasActiveAsyncWork, false);
+  });
+
   it('computes N, h, gAvg, compaction detection, and lastStepIsUserInput', () => {
     const steps = [
       normalizeStep({

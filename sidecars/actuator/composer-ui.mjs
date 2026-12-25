@@ -502,17 +502,6 @@ export async function handleComposerBridgeMessage(
       // If Language Server check is unavailable, proceed with CDP input safety guards
     }
 
-    // Disarm any pending auto timer before manual dispatch
-    cancelPendingRequests(dataDir, cid, { kinds: NON_PAUSING_KINDS });
-    const st = readSessionState(dataDir, cid);
-    if (st.phase === 'TIMER') {
-      st.phase = 'IDLE';
-      st.timerReqId = null;
-      st.timerFireAt = 0;
-      st.timerKind = null;
-      writeSessionState(dataDir, cid, st);
-    }
-
     let dispatchRes;
     try {
       dispatchRes = await dispatchImpl({
@@ -526,6 +515,20 @@ export async function handleComposerBridgeMessage(
       });
     } catch (err) {
       dispatchRes = { ok: false, reason: err?.message || 'dispatch_exception' };
+    }
+
+    // Only disarm pending auto timers after manual dispatch succeeds;
+    // failed manual attempts (e.g. input_not_empty / selector mismatch) must preserve armed timers.
+    if (dispatchRes.ok) {
+      cancelPendingRequests(dataDir, cid, { kinds: NON_PAUSING_KINDS });
+      const st = readSessionState(dataDir, cid);
+      if (st.phase === 'TIMER') {
+        st.phase = 'IDLE';
+        st.timerReqId = null;
+        st.timerFireAt = 0;
+        st.timerKind = null;
+        writeSessionState(dataDir, cid, st);
+      }
     }
 
     appendDecisionLog(dataDir, {
@@ -750,6 +753,9 @@ function browserWidgetBootstrap(bindingName, version, inputSelector, decoratorSe
     if (r === 'input_not_empty') return '输入框非空（Shift+点击可附带草稿）';
     if (r === 'input_has_decorators') return '输入框含标签卡片，请手动使用 /compact';
     if (r === 'draft_clear_failed') return '草稿读取失败，请重试';
+    if (r.startsWith('input_not_unique')) return '未定位到输入框（宿主界面可能已更新）';
+    if (r === 'sidebar_link_not_found' || r === 'sidebar_nav_timeout') return '未能在侧栏定位当前对话';
+    if (r === 'input_not_cleared_after_submit') return '指令未提交成功，请重试';
     if (r.startsWith('conversation_not_idle')) return '当前回复进行中，请稍候';
     if (r === 'no_active_conversation') return '请先进入一个对话';
     if (r === 'bridge_unavailable' || r === 'bridge_timeout') return '后台服务未连接';

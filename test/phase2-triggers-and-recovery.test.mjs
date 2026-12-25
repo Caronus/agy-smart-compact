@@ -874,6 +874,60 @@ describe('Phase 2: End-to-end Stop -> PreInvocation cancel -> Actuator recheck &
       const goalState = readSessionState(tmp, 'conv-goal');
       assert.equal(goalState.phase, 'IDLE');
       assert.ok(goalState.midTaskBackoffUntil >= baseNow + 9 * 60 * 1000);
+
+      // 5. Armed post_turn_immediate with host fullyIdle=true is NOT falsely cancelled by stale transcript timer entries
+      const trStaleAsync = path.join(tmp, 'tr-stale-async.jsonl');
+      writeJsonl(trStaleAsync, [
+        {
+          step_index: 30,
+          source: 'MODEL',
+          type: 'GENERIC',
+          status: 'RUNNING',
+          content:
+            'Created At: 2026-12-24T13:55:47+08:00\nTool is running as a background task with task id: conv-idle-ok/task-30\nTask Description: Timer: 3m',
+        },
+        {
+          step_index: 31,
+          source: 'MODEL',
+          type: 'PLANNER_RESPONSE',
+          status: 'DONE',
+          created_at: new Date(baseNow - 2000).toISOString(),
+          model: 'gemini-4-carbon-high',
+          input_tokens: 15000,
+          cache_read_tokens: 465000,
+        },
+      ]);
+      writeSessionState(tmp, 'conv-idle-ok', {
+        phase: 'TIMER',
+        timerReqId: 'req_idle_ok',
+        lastStepIdx: 31,
+        fullyIdle: true,
+      });
+      enqueueRequest(tmp, {
+        id: 'req_idle_ok',
+        cid: 'conv-idle-ok',
+        kind: 'post_turn_immediate',
+        transcriptPath: trStaleAsync,
+        stepIdx: 31,
+        contextTokens: 480000,
+        fireAt: baseNow - 500,
+        deadlineAt: baseNow + 60000,
+      });
+      let staleDispatched = false;
+      const staleClaim = claimRequest(tmp, listPendingRequests(tmp, 'conv-idle-ok')[0].filename);
+      const staleRes = await processClaimedRequest(staleClaim, {
+        dataDir: tmp,
+        config: DEFAULT_CONFIG,
+        nowMs: baseNow,
+        getRunStateImpl: async () => 'RUN_STATE_IDLE',
+        dispatchImpl: async () => {
+          staleDispatched = true;
+          return { ok: true, method: 'enter_twice' };
+        },
+        verifyImpl: async () => ({ verified: true, method: 'checkpoint_step', postTokens: 48000 }),
+      });
+      assert.equal(staleDispatched, true);
+      assert.equal(staleRes.status, 'completed');
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
